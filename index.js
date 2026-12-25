@@ -5,9 +5,7 @@ import {
 import {
     eventSource,
     event_types,
-    generateRaw,
     saveSettingsDebounced,
-    substituteParams,
 } from '../../../../script.js';
 import { oai_settings } from '../../../openai.js';
 
@@ -16,20 +14,14 @@ const TEMPERATURE_MIN = 0;
 const TEMPERATURE_MAX = 2;
 const MAX_TOKENS_MIN = 1;
 const MAX_TOKENS_MAX = 128000;
-const SYNC_TIMEOUT_MS = 4000;
+const SYNC_TIMEOUT_MS = 12000;
+const HELPER_TIMEOUT_MS = 135000;
 
 const state = {
     busy: false,
     syncController: null,
     syncSequence: 0,
 };
-
-const PERSONA_RULE = [
-    'You are ghostwriting a single message for {{user}} (the human player) in this roleplay chat.',
-    'Write as {{user}}, in their persona and voice.',
-    'Do not write as the character. Do not write the character\'s dialogue, thoughts, or actions, and do not continue the scene from the character\'s side.',
-    'Return only {{user}}\'s message, with no preamble, labels, notes, explanations, or surrounding code fences.',
-].join('\n');
 
 function getStoredSettings() {
     if (!extension_settings[extensionName] || typeof extension_settings[extensionName] !== 'object') {
@@ -93,7 +85,7 @@ function notify(level, message) {
 function formatError(error) {
     const raw = typeof error === 'string' ? error : error?.message || 'Unknown error';
     const cleaned = String(raw).replace(/\s+/g, ' ').trim();
-    return cleaned.length > 240 ? `${cleaned.slice(0, 237)}...` : cleaned;
+    return cleaned.length > 320 ? `${cleaned.slice(0, 317)}...` : cleaned;
 }
 
 function getTextarea() {
@@ -199,6 +191,17 @@ function getJaniTavernBaseUrl() {
     return 'http://127.0.0.1:7777';
 }
 
+function describeEffectiveSettings(effective) {
+    const parts = [];
+    if (typeof effective?.temperature === 'number' && Number.isFinite(effective.temperature)) {
+        parts.push(`temperature ${formatTemperature(effective.temperature)}`);
+    }
+    if (typeof effective?.maxNewTokens === 'number' && Number.isFinite(effective.maxNewTokens)) {
+        parts.push(`max tokens ${effective.maxNewTokens}`);
+    }
+    return parts.join(', ');
+}
+
 let syncTimer = null;
 
 function scheduleJaniTavernSync() {
@@ -233,6 +236,13 @@ async function syncToJaniTavern() {
             cache: 'no-store',
         });
 
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
         if (!response.ok) {
             if (response.status === 404) {
                 const error = new Error('JaniTavern did not recognize the sync endpoint. Restart JaniTavern to load the new version.');
@@ -247,19 +257,19 @@ async function syncToJaniTavern() {
             if (response.status === 403) {
                 throw new Error('JaniTavern only accepts generation changes from SillyTavern on this computer.');
             }
-            let detail = '';
-            try {
-                const payload = await response.json();
-                if (payload?.error?.message) detail = `: ${payload.error.message}`;
-            } catch {
-                // Ignore non-JSON error bodies.
-            }
-            throw new Error(`JaniTavern returned ${response.status}${detail}`);
+            const detail = payload?.error?.message || `JaniTavern returned ${response.status}`;
+            throw new Error(detail);
         }
 
-        await response.json().catch(() => null);
         if (sequence !== state.syncSequence) return false;
-        setSyncStatus('ok', 'Synced with JaniTavern. Temperature and max tokens apply to the next request.');
+        if (payload?.effective?.source !== 'janitorai') {
+            setSyncStatus('error', 'Saved in JaniTavern, but JanitorAI did not confirm the change. Restart JaniTavern and click Sync now.');
+            return false;
+        }
+        const summary = describeEffectiveSettings(payload.effective);
+        setSyncStatus('ok', summary
+            ? `Synced. JanitorAI is using ${summary}.`
+            : 'Synced with JanitorAI.');
         return true;
     } catch (error) {
         if (sequence !== state.syncSequence) return false;
@@ -376,11 +386,11 @@ function ensureActionRow() {
     row.id = 'jt_extra_actions';
     row.className = 'jt-extra-actions';
     row.innerHTML = `
-        <button type="button" id="jt_extra_enhance" class="jt-extra-button" title="Polish the draft in the message box as your persona">
+        <button type="button" id="jt_extra_enhance" class="jt-extra-button" title="Polish the draft in the message box with JanitorAI">
             <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
             <span>Enhance my draft</span>
         </button>
-        <button type="button" id="jt_extra_write" class="jt-extra-button" title="Turn your note in the message box into a message written as your persona">
+        <button type="button" id="jt_extra_write" class="jt-extra-button" title="Turn your note in the message box into a message with JanitorAI">
             <i class="fa-solid fa-feather-pointed" aria-hidden="true"></i>
             <span>Write something for me</span>
         </button>
@@ -390,55 +400,6 @@ function ensureActionRow() {
 
     document.getElementById('jt_extra_enhance')?.addEventListener('click', handleEnhanceClick);
     document.getElementById('jt_extra_write')?.addEventListener('click', handleWriteClick);
-}
-
-function buildEnhancePrompt(draft) {
-    return [
-        '[Writing task: polish the user\'s draft]',
-        PERSONA_RULE,
-        '',
-        'Rewrite and polish the draft message below. Keep the same meaning, intent, persona, point of view, tense, and approximate length. Improve grammar, wording, flow, and clarity without changing what the user is trying to say or do.',
-        '',
-        'Draft:',
-        '"""',
-        draft,
-        '"""',
-        '',
-        'Return only the polished message.',
-    ].join('\n');
-}
-
-function buildWritePrompt(direction) {
-    return [
-        '[Writing task: write the user\'s next message]',
-        PERSONA_RULE,
-        '',
-        'Write the user\'s next message for the current scene using the direction below. Turn it into a natural, in-character message from the user. If the direction is already written like a line the user wants to say, keep its intent and voice. If it is an instruction or brief, carry it out as the user\'s message.',
-        '',
-        'Direction from the user:',
-        '"""',
-        direction,
-        '"""',
-        '',
-        'Return only the user\'s message.',
-    ].join('\n');
-}
-
-function escapeRegExp(text) {
-    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function cleanGeneratedText(text) {
-    let output = String(text ?? '').trim();
-    const fenced = output.match(/^```(?:[a-zA-Z0-9_-]+)?\s*\n?([\s\S]*?)\n?```$/);
-    if (fenced) output = fenced[1].trim();
-
-    const userName = String(substituteParams('{{user}}') ?? '').trim();
-    const labelPatterns = ['User', 'user'];
-    if (userName) labelPatterns.push(userName);
-    const labelPrefix = labelPatterns.map(escapeRegExp).join('|');
-    output = output.replace(new RegExp(`^(?:${labelPrefix}):\\s*`, 'i'), '').trim();
-    return output;
 }
 
 function setTextareaValue(text) {
@@ -455,22 +416,71 @@ function setTextareaValue(text) {
     return true;
 }
 
-async function runHelper(mode, prompt, originalInput) {
+async function requestHelper(action, draft) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), HELPER_TIMEOUT_MS);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}/jani/helper`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action, draft }),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time. Check the JanitorAI window for the helper state.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error('JaniTavern does not have the prompt helper endpoint. Restart JaniTavern to load the new version.');
+            }
+            if (response.status === 403) {
+                throw new Error('JaniTavern only accepts prompt helpers from SillyTavern on this computer.');
+            }
+            throw new Error(payload?.error?.message || `JaniTavern returned ${response.status}`);
+        }
+
+        const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+        if (!text) {
+            throw new Error('JanitorAI finished the helper but returned an empty message.');
+        }
+        return text;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function runHelper(mode, draft, originalInput) {
     if (state.busy) return;
     setBusy(true);
-    setActionStatus('loading', mode === 'enhance' ? 'Enhancing your draft...' : 'Writing as your persona...');
+    setActionStatus('loading', mode === 'enhance'
+        ? 'Enhancing your draft in JanitorAI...'
+        : 'Writing as your persona in JanitorAI...');
 
     try {
         applyGenerationSettingsToSt();
         await syncToJaniTavern();
-        const raw = await generateRaw({ prompt, api: null, trimNames: false });
-        const result = cleanGeneratedText(raw);
-        if (!result) throw new Error('The model returned an empty message.');
+        const result = await requestHelper(mode, draft);
 
         const textarea = getTextarea();
-        if (!textarea) throw new Error('Message box was not found.');
+        if (!textarea) throw new Error('The SillyTavern message box was not found.');
         if (textarea.value !== originalInput) {
-            const message = 'The message box changed while generating, so the result was not inserted.';
+            const message = 'The message box changed while JanitorAI was working, so the result was not inserted.';
             setActionStatus('error', message);
             notify('warning', message);
             return;
@@ -482,8 +492,8 @@ async function runHelper(mode, prompt, originalInput) {
             : 'Message written. Review it before sending.');
     } catch (error) {
         const message = formatError(error);
-        setActionStatus('error', `Generation failed: ${message}`);
-        notify('error', `Generation failed: ${message}`);
+        setActionStatus('error', `Helper failed: ${message}`);
+        notify('error', `Helper failed: ${message}`);
     } finally {
         setBusy(false);
     }
@@ -504,7 +514,7 @@ function handleEnhanceClick() {
         textarea.focus();
         return;
     }
-    runHelper('enhance', buildEnhancePrompt(draft), originalInput);
+    runHelper('enhance', draft, originalInput);
 }
 
 function handleWriteClick() {
@@ -522,7 +532,7 @@ function handleWriteClick() {
         textarea.focus();
         return;
     }
-    runHelper('write', buildWritePrompt(direction), originalInput);
+    runHelper('write', direction, originalInput);
 }
 
 function bindSillyTavernSettingEvents() {

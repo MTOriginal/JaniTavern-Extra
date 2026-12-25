@@ -4,19 +4,21 @@ SillyTavern extension for the JaniTavern bridge.
 
 ## What it adds
 
-- **Enhance my draft**: rewrites the text in the message box as your persona, keeping the meaning and intent, then puts the polished text back in the message box for review.
-- **Write something for me**: turns the note or instruction in the message box into an in-character message written as your persona, then puts it in the message box for review.
+- **Enhance my draft**: sends the text in the SillyTavern message box to the real **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
+- **Write something for me**: does the same with JanitorAI's real **Write something for me** action, using the note in the message box as the prompt.
 - Two checkboxes under **Extensions -> JaniTavern Extra** let you hide either button independently.
-- **Temperature** and **Max response tokens** controls under the same panel. Changes are written to SillyTavern's chat completion settings and pushed live to JaniTavern through its local `/jani/generation-settings` endpoint, so you do not need to edit the JaniTavern desktop app by hand.
-- A status line shows whether JaniTavern acknowledged the settings, with a **Sync now** button for retrying after JaniTavern starts or restarts.
+- **Temperature** and **Max response tokens** controls under the same panel. Changes are written to SillyTavern's chat completion settings and pushed live to JaniTavern through its local `/jani/generation-settings` endpoint. JaniTavern applies them to your JanitorAI account for normal chat requests and page helpers, and returns the effective values it read back.
+- A status line shows whether JaniTavern confirmed the settings, with a **Sync now** button for retrying after JaniTavern starts or restarts.
 
-The helpers use SillyTavern's active chat completion connection and the JaniTavern base URL from that connection. They do not add messages to the chat.
+## How the helpers work
+
+The buttons do not call SillyTavern's prompt generator and do not change the chat messages or SillyTavern's prompt settings. SillyTavern sends the message box text to JaniTavern's local `/jani/helper` endpoint. JaniTavern writes that text into the open JanitorAI composer, opens the JanitorAI Commands menu, clicks the matching helper action, waits for the result, and clicks **Keep**. The kept text comes back to SillyTavern and replaces the message box text only if the message box did not change while the helper was running.
 
 ## Requirements
 
-- JaniTavern running with the `/jani/generation-settings` endpoint (restart JaniTavern once after updating it).
+- JaniTavern open on the same computer, with the JanitorAI window signed in and a character chat open and ready. The JanitorAI page performs the helper work, so the JanitorAI window must be able to reach JanitorAI.
 - SillyTavern chat completion source set to **Custom (OpenAI-compatible)** pointing at JaniTavern, normally `http://127.0.0.1:7777/v1`, model `janitorai`.
-- The JaniTavern endpoint accepts changes only from SillyTavern on the same computer (localhost), or from requests that include JaniTavern's configured API key.
+- The JaniTavern endpoint accepts prompt helpers only from SillyTavern on the same computer. Generation settings changes are accepted only from SillyTavern on the same computer, or from requests that include JaniTavern's configured API key.
 
 ## Install
 
@@ -28,5 +30,6 @@ Reload SillyTavern, then open **Extensions -> JaniTavern Extra** to adjust the b
 
 ## Notes
 
-- The helper buttons always ask the model to write as the user's persona, not as the character.
-- JaniTavern's core request flow is unchanged. The extension only uses the additive local settings endpoint so the desktop app enables generation syncing and stores the values you choose in SillyTavern.
+- The helper buttons always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
+- If JaniTavern reports that the settings could not be applied to your JanitorAI account, normal chat requests through JaniTavern still use the saved values because each request carries them directly. Page helpers keep using the account values until the sync succeeds.
+- Click **Sync now** after signing in to JanitorAI or restarting either app.
