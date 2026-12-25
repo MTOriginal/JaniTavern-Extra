@@ -5,6 +5,15 @@
     </div>
     <div class="inline-drawer-content">
         <div class="jt-extra-settings-group">
+            <div class="jt-extra-settings-title">Bridge connection</div>
+            <div class="jt-extra-field">
+                <label for="jt_extra_api_key">JaniTavern API key</label>
+                <input type="password" id="jt_extra_api_key" class="text_pole" autocomplete="off" spellcheck="false" placeholder="Only if set in JaniTavern">
+            </div>
+            <small class="jt-extra-hint">Uses the URL from Chat Completion -> Custom. For SillyTavern on another device, turn on "Allow connections from other devices on my local network" in JaniTavern, then enter the same API key here if JaniTavern has one.</small>
+        </div>
+
+        <div class="jt-extra-settings-group">
             <div class="jt-extra-settings-title">Prompt helpers</div>
             <label class="jt-extra-check" for="jt_extra_show_enhance">
                 <input type="checkbox" id="jt_extra_show_enhance">

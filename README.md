@@ -17,6 +17,7 @@ SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern)
 
 3. Reload SillyTavern. The extension panel appears under **Extensions -> JaniTavern Extra**.
 4. Point SillyTavern at JaniTavern: **Chat Completion -> Custom (OpenAI-compatible)**, Base URL `http://127.0.0.1:7777/v1` (or the LAN URL shown in JaniTavern), model `janitorai`.
+5. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**.
 
 ## Prompt helpers
 
@@ -25,7 +26,7 @@ Two buttons appear next to the SillyTavern message box:
 - **Enhance my draft** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
 - **Write something for me** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
 
-Each button can be hidden under **Extensions -> JaniTavern Extra**. The helpers do not call SillyTavern's prompt generator and do not add messages to the SillyTavern chat. SillyTavern sends the message box text to JaniTavern's local `POST /jani/helper` endpoint, and JaniTavern drives the real JanitorAI page:
+Each button can be hidden under **Extensions -> JaniTavern Extra**. The helpers do not call SillyTavern's prompt generator and do not add messages to the SillyTavern chat. SillyTavern sends the message box text to JaniTavern's `POST /jani/helper` endpoint, and JaniTavern drives the real JanitorAI page:
 
 1. It writes the draft into the open JanitorAI composer.
 2. It opens JanitorAI's **Commands** menu and clicks the matching action.
@@ -36,7 +37,7 @@ If the helper times out or fails, JaniTavern restores the original JanitorAI com
 
 ## Generation controls
 
-**Temperature** and **Max response tokens** under **Extensions -> JaniTavern Extra** write to SillyTavern's chat completion settings and push the values live to JaniTavern through its local `POST /jani/generation-settings` endpoint. JaniTavern applies them to the signed-in JanitorAI account through the open page when available, with a `PATCH /hampter/api-settings` fallback, reads back the effective values, and returns them to this panel and to JaniTavern's Console.
+**Temperature** and **Max response tokens** under **Extensions -> JaniTavern Extra** write to SillyTavern's chat completion settings and push the values live to JaniTavern through its `POST /jani/generation-settings` endpoint. JaniTavern applies them to the signed-in JanitorAI account through the open page when available, with a `PATCH /hampter/api-settings` fallback, reads back the effective values, and returns them to this panel and to JaniTavern's Console.
 
 A status line shows whether JaniTavern confirmed the change. Use **Sync now** after starting or restarting JaniTavern or signing in to JanitorAI.
 
@@ -44,9 +45,18 @@ If JaniTavern cannot apply the values to the JanitorAI account, it returns HTTP 
 
 JaniTavern also reads the account's real JanitorAI context limit from the plan (`9001` tokens on the Free plan, `45005` tokens on janitor+) and shows it in its Generation section and Console. The proxy-side `context_length` field is not the JanitorAI context window and is not editable here.
 
-## Local-only endpoints
+## Using SillyTavern on another device
 
-Both endpoints accept changes only from SillyTavern on the same computer. If a JaniTavern API key is configured, settings changes are also accepted with that key. Generation changes require JaniTavern to be open and signed in to JanitorAI.
+Prompt helpers and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+
+1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
+2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for helpers and sync.
+3. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**. If JaniTavern has no API key, leave this field empty.
+4. Keep JaniTavern open and signed in to JanitorAI.
+
+When LAN mode is off, the helper and sync endpoints reject requests from another device with HTTP 403. When LAN mode is on and an API key is configured, they reject requests without the matching key with HTTP 401.
+
+Generation changes require JaniTavern to be open and signed in to JanitorAI.
 
 ## Notes
 

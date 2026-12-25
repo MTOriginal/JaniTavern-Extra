@@ -55,6 +55,7 @@ function loadSettings() {
     const settings = {
         showEnhance: stored.showEnhance !== false,
         showWrite: stored.showWrite !== false,
+        apiKey: typeof stored.apiKey === 'string' ? stored.apiKey.trim() : '',
         temperature: stored.temperature === undefined || stored.temperature === null
             ? fallbackTemperature
             : clampTemperature(stored.temperature, fallbackTemperature),
@@ -138,9 +139,13 @@ function renderSettingsUI() {
     const writeToggle = document.getElementById('jt_extra_show_write');
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
+    const apiKeyInput = document.getElementById('jt_extra_api_key');
 
     if (enhanceToggle) enhanceToggle.checked = settings.showEnhance !== false;
     if (writeToggle) writeToggle.checked = settings.showWrite !== false;
+    if (apiKeyInput && document.activeElement !== apiKeyInput) {
+        apiKeyInput.value = settings.apiKey || '';
+    }
     if (temperatureInput && document.activeElement !== temperatureInput) {
         temperatureInput.value = formatTemperature(settings.temperature);
     }
@@ -191,6 +196,13 @@ function getJaniTavernBaseUrl() {
     return 'http://127.0.0.1:7777';
 }
 
+function getBridgeHeaders(extra = {}) {
+    const headers = { ...extra };
+    const apiKey = String(getStoredSettings().apiKey || '').trim();
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    return headers;
+}
+
 function describeEffectiveSettings(effective) {
     const parts = [];
     if (typeof effective?.temperature === 'number' && Number.isFinite(effective.temperature)) {
@@ -227,7 +239,7 @@ async function syncToJaniTavern() {
     try {
         const response = await fetch(`${baseUrl}/jani/generation-settings`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: getBridgeHeaders({ 'content-type': 'application/json' }),
             body: JSON.stringify({
                 temperature: settings.temperature,
                 maxTokens: settings.maxTokens,
@@ -249,15 +261,12 @@ async function syncToJaniTavern() {
                 error.code = 'OLD_APP';
                 throw error;
             }
-            if (response.status === 401) {
-                const error = new Error('JaniTavern did not accept the settings change. Restart JaniTavern once to load the new version.');
-                error.code = 'OLD_APP';
-                throw error;
-            }
-            if (response.status === 403) {
-                throw new Error('JaniTavern only accepts generation changes from SillyTavern on this computer.');
-            }
-            const detail = payload?.error?.message || `JaniTavern returned ${response.status}`;
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra, then click Sync now.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern, then click Sync now.'
+                        : `JaniTavern returned ${response.status}`);
             throw new Error(detail);
         }
 
@@ -329,6 +338,15 @@ function bindSettingsEvents() {
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const syncNow = document.getElementById('jt_extra_sync_now');
+    const apiKeyInput = document.getElementById('jt_extra_api_key');
+
+    apiKeyInput?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.apiKey = apiKeyInput.value.trim();
+        apiKeyInput.value = settings.apiKey;
+        saveSettingsDebounced();
+        scheduleJaniTavernSync();
+    });
 
     enhanceToggle?.addEventListener('change', () => {
         const settings = getStoredSettings();
@@ -426,7 +444,7 @@ async function requestHelper(action, draft) {
         try {
             response = await fetch(`${baseUrl}/jani/helper`, {
                 method: 'POST',
-                headers: { 'content-type': 'application/json' },
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
                 body: JSON.stringify({ action, draft }),
                 signal: controller.signal,
                 cache: 'no-store',
@@ -449,10 +467,13 @@ async function requestHelper(action, draft) {
             if (response.status === 404) {
                 throw new Error('JaniTavern does not have the prompt helper endpoint. Restart JaniTavern to load the new version.');
             }
-            if (response.status === 403) {
-                throw new Error('JaniTavern only accepts prompt helpers from SillyTavern on this computer.');
-            }
-            throw new Error(payload?.error?.message || `JaniTavern returned ${response.status}`);
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
         }
 
         const text = typeof payload?.text === 'string' ? payload.text.trim() : '';

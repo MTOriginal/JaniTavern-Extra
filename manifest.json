@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "MTOriginal",
-    "version": "1.1.0",
+    "version": "0.1.101",
     "homePage": "https://github.com/MTOriginal/JaniTavern-Extra",
     "description": "Prompt helpers and live generation controls for the JaniTavern bridge."
 }
