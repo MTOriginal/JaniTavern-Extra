@@ -14,16 +14,20 @@
         </div>
 
         <div class="jt-extra-settings-group">
-            <div class="jt-extra-settings-title">Prompt helpers</div>
+            <div class="jt-extra-settings-title">JTavern menu</div>
             <label class="jt-extra-check" for="jt_extra_show_enhance">
                 <input type="checkbox" id="jt_extra_show_enhance">
-                <span>Show "Enhance my draft" button</span>
+                <span>Show "Enhance" action</span>
             </label>
             <label class="jt-extra-check" for="jt_extra_show_write">
                 <input type="checkbox" id="jt_extra_show_write">
-                <span>Show "Write something for me" button</span>
+                <span>Show "Write" action</span>
             </label>
-            <small class="jt-extra-hint">Both helpers run in the open JanitorAI chat through its real Commands menu, keep the result, and place it in the SillyTavern message box for review. Keep a character chat open in the JanitorAI window.</small>
+            <label class="jt-extra-check" for="jt_extra_show_swipe">
+                <input type="checkbox" id="jt_extra_show_swipe">
+                <span>Show "Swipe" action</span>
+            </label>
+            <small class="jt-extra-hint">The JTavern button beside the message box opens these actions. Enhance and Write run in the open JanitorAI chat through its real Commands menu, keep the result, and place it in the SillyTavern message box for review. Swipe regenerates the last JanitorAI reply and streams it into SillyTavern; it requires open-chat mode in JaniTavern.</small>
         </div>
 
         <div class="jt-extra-settings-group">

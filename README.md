@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds two prompt helpers to the chat bar and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, and **Swipe** actions, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -19,14 +19,19 @@ SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern)
 4. Point SillyTavern at JaniTavern: **Chat Completion -> Custom (OpenAI-compatible)**, Base URL `http://127.0.0.1:7777/v1` (or the LAN URL shown in JaniTavern), model `janitorai`.
 5. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**.
 
-## Prompt helpers
+## JTavern menu
 
-Two buttons appear next to the SillyTavern message box:
+A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with three actions:
 
-- **Enhance my draft** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
-- **Write something for me** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
+- **Enhance** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
+- **Write** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
+- **Swipe** regenerates the last reply in the open JanitorAI chat and streams it into SillyTavern as a new swipe alternative.
 
-Each button can be hidden under **Extensions -> JaniTavern Extra**. The helpers do not call SillyTavern's prompt generator and do not add messages to the SillyTavern chat. SillyTavern sends the message box text to JaniTavern's `POST /jani/helper` endpoint, and JaniTavern drives the real JanitorAI page:
+Each action can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
+
+### Enhance and Write
+
+These helpers do not call SillyTavern's prompt generator and do not add messages to the SillyTavern chat. SillyTavern sends the message box text to JaniTavern's `POST /jani/helper` endpoint, and JaniTavern drives the real JanitorAI page:
 
 1. It writes the draft into the open JanitorAI composer.
 2. It opens JanitorAI's **Commands** menu and clicks the matching action.
@@ -34,6 +39,18 @@ Each button can be hidden under **Extensions -> JaniTavern Extra**. The helpers 
 4. The kept text replaces the SillyTavern message box text only if the message box did not change while the helper was running.
 
 If the helper times out or fails, JaniTavern restores the original JanitorAI composer text. The JanitorAI window must stay open on a signed-in character chat while a helper runs.
+
+### Swipe
+
+**Swipe** needs JaniTavern in open-chat mode: turn off **Start a new JanitorAI chat for every prompt** in JaniTavern's Settings. SillyTavern must be set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and the last SillyTavern message must be a character reply.
+
+The extension does not try to guess swipes from repeated prompt text. Instead, it:
+
+1. Calls JaniTavern's `POST /jani/regenerate` endpoint to arm the next open-chat SillyTavern request as a swipe.
+2. Starts a new SillyTavern swipe on the last reply.
+3. When SillyTavern sends that generation request, JaniTavern clicks JanitorAI's **Regenerate last answer** button (or moves to the end of the reply alternatives and clicks the next-reply button) and streams the new reply back into SillyTavern.
+
+The extension cancels the armed swipe when the action finishes or fails to start. The armed swipe also expires on JaniTavern after one minute. Normal SillyTavern requests are never turned into swipes automatically.
 
 ## Generation controls
 
@@ -47,18 +64,19 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-Prompt helpers and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Swipe) and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
-2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for helpers and sync.
+2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions and sync.
 3. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**. If JaniTavern has no API key, leave this field empty.
 4. Keep JaniTavern open and signed in to JanitorAI.
 
-When LAN mode is off, the helper and sync endpoints reject requests from another device with HTTP 403. When LAN mode is on and an API key is configured, they reject requests without the matching key with HTTP 401.
+When LAN mode is off, the menu action and sync endpoints reject requests from another device with HTTP 403. When LAN mode is on and an API key is configured, they reject requests without the matching key with HTTP 401.
 
 Generation changes require JaniTavern to be open and signed in to JanitorAI.
 
 ## Notes
 
-- The helper buttons always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
+- **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
+- **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - Use **Sync now** after signing in to JanitorAI or restarting either app.

@@ -3,10 +3,18 @@ import {
     renderExtensionTemplateAsync,
 } from '../../../extensions.js';
 import {
+    chat,
+    chat_metadata,
     eventSource,
     event_types,
+    getOverswipeBehavior,
+    isGenerating,
+    isMessageSwipeable,
     saveSettingsDebounced,
+    swipe,
+    swipeState,
 } from '../../../../script.js';
+import { OVERSWIPE_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from '../../../constants.js';
 import { oai_settings } from '../../../openai.js';
 
 const extensionName = 'JaniTavern-Extra';
@@ -19,6 +27,7 @@ const HELPER_TIMEOUT_MS = 135000;
 
 const state = {
     busy: false,
+    menuOpen: false,
     syncController: null,
     syncSequence: 0,
 };
@@ -55,6 +64,7 @@ function loadSettings() {
     const settings = {
         showEnhance: stored.showEnhance !== false,
         showWrite: stored.showWrite !== false,
+        showSwipe: stored.showSwipe !== false,
         apiKey: typeof stored.apiKey === 'string' ? stored.apiKey.trim() : '',
         temperature: stored.temperature === undefined || stored.temperature === null
             ? fallbackTemperature
@@ -107,18 +117,34 @@ function setSyncStatus(tone, text) {
     status.dataset.state = tone;
 }
 
+function setMenuOpen(open) {
+    const toggle = document.getElementById('jt_extra_toggle');
+    const menu = document.getElementById('jt_extra_menu');
+    if (!toggle || !menu) return;
+    state.menuOpen = Boolean(open) && !state.busy;
+    menu.classList.toggle('jt-extra-hidden', !state.menuOpen);
+    toggle.classList.toggle('is-open', state.menuOpen);
+    toggle.setAttribute('aria-expanded', String(state.menuOpen));
+}
+
 function updateButtonVisibility() {
     const settings = getStoredSettings();
     const row = document.getElementById('jt_extra_actions');
+    const toggle = document.getElementById('jt_extra_toggle');
     const enhance = document.getElementById('jt_extra_enhance');
     const write = document.getElementById('jt_extra_write');
-    if (!row || !enhance || !write) return;
+    const swipeAction = document.getElementById('jt_extra_swipe');
+    if (!row || !toggle || !enhance || !write || !swipeAction) return;
 
     const showEnhance = settings.showEnhance !== false;
     const showWrite = settings.showWrite !== false;
+    const showSwipe = settings.showSwipe !== false;
     enhance.classList.toggle('jt-extra-hidden', !showEnhance);
     write.classList.toggle('jt-extra-hidden', !showWrite);
-    row.classList.toggle('jt-extra-hidden', !showEnhance && !showWrite);
+    swipeAction.classList.toggle('jt-extra-hidden', !showSwipe);
+    const showMenu = showEnhance || showWrite || showSwipe;
+    row.classList.toggle('jt-extra-hidden', !showMenu);
+    if (!showMenu) setMenuOpen(false);
 }
 
 function setBusy(busy) {
@@ -128,21 +154,24 @@ function setBusy(busy) {
         row.classList.toggle('is-busy', busy);
         row.setAttribute('aria-busy', String(busy));
     }
-    document.querySelectorAll('.jt-extra-button').forEach((button) => {
+    document.querySelectorAll('.jt-extra-toggle, .jt-extra-menu-item').forEach((button) => {
         button.disabled = busy;
     });
+    if (busy) setMenuOpen(false);
 }
 
 function renderSettingsUI() {
     const settings = getStoredSettings();
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
+    const swipeToggle = document.getElementById('jt_extra_show_swipe');
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const apiKeyInput = document.getElementById('jt_extra_api_key');
 
     if (enhanceToggle) enhanceToggle.checked = settings.showEnhance !== false;
     if (writeToggle) writeToggle.checked = settings.showWrite !== false;
+    if (swipeToggle) swipeToggle.checked = settings.showSwipe !== false;
     if (apiKeyInput && document.activeElement !== apiKeyInput) {
         apiKeyInput.value = settings.apiKey || '';
     }
@@ -335,6 +364,7 @@ function handleMaxTokensChange() {
 function bindSettingsEvents() {
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
+    const swipeToggle = document.getElementById('jt_extra_show_swipe');
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const syncNow = document.getElementById('jt_extra_sync_now');
@@ -358,6 +388,13 @@ function bindSettingsEvents() {
     writeToggle?.addEventListener('change', () => {
         const settings = getStoredSettings();
         settings.showWrite = writeToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
+    });
+
+    swipeToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showSwipe = swipeToggle.checked;
         saveSettingsDebounced();
         updateButtonVisibility();
     });
@@ -396,7 +433,7 @@ function ensureActionRow() {
     const sendForm = document.getElementById('send_form');
     const nonQRFormItems = document.getElementById('nonQRFormItems');
     if (!sendForm || !nonQRFormItems) {
-        console.warn(`[${extensionName}] Could not find the message form to place the helper buttons.`);
+        console.warn(`[${extensionName}] Could not find the message form to place the JTavern menu.`);
         return;
     }
 
@@ -404,20 +441,54 @@ function ensureActionRow() {
     row.id = 'jt_extra_actions';
     row.className = 'jt-extra-actions';
     row.innerHTML = `
-        <button type="button" id="jt_extra_enhance" class="jt-extra-button" title="Polish the draft in the message box with JanitorAI">
-            <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
-            <span>Enhance my draft</span>
+        <button type="button" id="jt_extra_toggle" class="jt-extra-toggle" aria-haspopup="menu" aria-expanded="false" aria-controls="jt_extra_menu" title="Open JaniTavern Extra actions">
+            <span>JTavern</span>
+            <i class="fa-solid fa-chevron-up jt-extra-caret" aria-hidden="true"></i>
         </button>
-        <button type="button" id="jt_extra_write" class="jt-extra-button" title="Turn your note in the message box into a message with JanitorAI">
-            <i class="fa-solid fa-feather-pointed" aria-hidden="true"></i>
-            <span>Write something for me</span>
-        </button>
+        <div id="jt_extra_menu" class="jt-extra-menu jt-extra-hidden" role="menu" aria-label="JaniTavern actions">
+            <button type="button" id="jt_extra_enhance" class="jt-extra-menu-item" role="menuitem" title="Polish the draft in the message box with JanitorAI">
+                <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                <span>Enhance</span>
+            </button>
+            <button type="button" id="jt_extra_write" class="jt-extra-menu-item" role="menuitem" title="Turn your note in the message box into a message with JanitorAI">
+                <i class="fa-solid fa-feather-pointed" aria-hidden="true"></i>
+                <span>Write</span>
+            </button>
+            <button type="button" id="jt_extra_swipe" class="jt-extra-menu-item" role="menuitem" title="Regenerate the last reply in the open JanitorAI chat and capture it as a new SillyTavern swipe">
+                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+                <span>Swipe</span>
+            </button>
+        </div>
         <span id="jt_extra_status" class="jt-extra-status" role="status" aria-live="polite"></span>
     `;
     nonQRFormItems.parentNode.insertBefore(row, nonQRFormItems.nextSibling);
 
-    document.getElementById('jt_extra_enhance')?.addEventListener('click', handleEnhanceClick);
-    document.getElementById('jt_extra_write')?.addEventListener('click', handleWriteClick);
+    document.getElementById('jt_extra_toggle')?.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setMenuOpen(!state.menuOpen);
+    });
+    document.getElementById('jt_extra_enhance')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleEnhanceClick();
+    });
+    document.getElementById('jt_extra_write')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleWriteClick();
+    });
+    document.getElementById('jt_extra_swipe')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleSwipeClick();
+    });
+    document.addEventListener('pointerdown', (event) => {
+        if (!state.menuOpen) return;
+        const actions = document.getElementById('jt_extra_actions');
+        if (actions && !actions.contains(event.target)) setMenuOpen(false);
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || !state.menuOpen) return;
+        setMenuOpen(false);
+        document.getElementById('jt_extra_toggle')?.focus();
+    });
 }
 
 function setTextareaValue(text) {
@@ -486,6 +557,61 @@ async function requestHelper(action, draft) {
     }
 }
 
+async function requestRegenerate(cancel = false) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}/jani/regenerate`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify(cancel ? { cancel: true } : {}),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error('JaniTavern does not have the Swipe endpoint. Restart JaniTavern to load the new version.');
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function cancelRegenerate() {
+    try {
+        await requestRegenerate(true);
+    } catch {
+        // The one-shot arm expires on its own if JaniTavern is no longer reachable.
+    }
+}
+
 async function runHelper(mode, draft, originalInput) {
     if (state.busy) return;
     setBusy(true);
@@ -529,7 +655,7 @@ function handleEnhanceClick() {
     const originalInput = textarea.value;
     const draft = originalInput.trim();
     if (!draft) {
-        const message = 'Write a draft in the message box first, then click Enhance my draft.';
+        const message = 'Write a draft in the message box first, then choose Enhance.';
         setActionStatus('error', message);
         notify('info', message);
         textarea.focus();
@@ -547,13 +673,106 @@ function handleWriteClick() {
     const originalInput = textarea.value;
     const direction = originalInput.trim();
     if (!direction) {
-        const message = 'Add an instruction or idea in the message box first, then click Write something for me.';
+        const message = 'Add an instruction or idea in the message box first, then click Write.';
         setActionStatus('error', message);
         notify('info', message);
         textarea.focus();
         return;
     }
     runHelper('write', direction, originalInput);
+}
+
+function getSwipeBlockedReason() {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Swipe.';
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return 'Open a SillyTavern chat with a character reply before using Swipe.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Swipe.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Swipe again.';
+    }
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    if (!lastMessage || lastMessage.is_user) {
+        return 'Get a reply from the character before using Swipe.';
+    }
+    if (!isMessageSwipeable(lastId, lastMessage)) {
+        return 'The last SillyTavern message cannot be swiped.';
+    }
+    if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
+        return 'Scroll to the last SillyTavern reply before using Swipe.';
+    }
+    const explicitOverswipe = typeof lastMessage?.extra?.overswipe_behavior === 'string'
+        ? lastMessage.extra.overswipe_behavior
+        : null;
+    const overswipe = explicitOverswipe
+        ?? (lastId === 0 && !chat_metadata.tainted
+            ? OVERSWIPE_BEHAVIOR.REGENERATE
+            : getOverswipeBehavior(lastId, lastMessage));
+    if (overswipe !== OVERSWIPE_BEHAVIOR.REGENERATE) {
+        return 'This SillyTavern message has a custom overswipe setting that does not regenerate replies.';
+    }
+    return '';
+}
+
+function handleSwipeClick() {
+    if (state.busy) return;
+    const blocked = getSwipeBlockedReason();
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runSwipe();
+}
+
+async function runSwipe() {
+    if (state.busy) return;
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    const swipesBefore = Array.isArray(lastMessage.swipes) ? lastMessage.swipes.length : 1;
+    setBusy(true);
+    setActionStatus('loading', 'Asking JaniTavern to swipe the last reply...');
+    let armed = false;
+
+    try {
+        await requestRegenerate(false);
+        armed = true;
+
+        const blocked = getSwipeBlockedReason();
+        if (blocked || chat.length - 1 !== lastId || chat[lastId] !== lastMessage) {
+            throw new Error(blocked || 'The SillyTavern chat changed while waiting for JaniTavern. Try Swipe again.');
+        }
+
+        if (!chat_metadata.tainted && lastId === 0) {
+            chat_metadata.tainted = true;
+        }
+        const forceSwipeId = Array.isArray(lastMessage.swipes) ? lastMessage.swipes.length : swipesBefore;
+        await swipe(null, SWIPE_DIRECTION.RIGHT, {
+            source: SWIPE_SOURCE.SLASH_COMMAND,
+            repeated: false,
+            forceMesId: lastId,
+            forceSwipeId,
+        });
+        if (chat[chat.length - 1] !== lastMessage
+            || !Array.isArray(lastMessage.swipes)
+            || lastMessage.swipes.length <= swipesBefore) {
+            throw new Error('Swipe did not finish. Check the JaniTavern Console for errors.');
+        }
+        setActionStatus('ok', 'Swipe finished. Review the new reply.');
+    } catch (error) {
+        const message = formatError(error);
+        setActionStatus('error', `Swipe failed: ${message}`);
+        notify('error', `Swipe failed: ${message}`);
+    } finally {
+        if (armed) await cancelRegenerate();
+        setBusy(false);
+    }
 }
 
 function bindSillyTavernSettingEvents() {
