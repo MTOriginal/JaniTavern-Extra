@@ -27,6 +27,14 @@
                 <input type="checkbox" id="jt_extra_redirect_new_chat" disabled>
                 <span>Switch the JanitorAI window to each new chat</span>
             </label>
+            <div class="jt-extra-field">
+                <label for="jt_extra_short_responses">Response length</label>
+                <select id="jt_extra_short_responses" class="text_pole" disabled>
+                    <option value="false">Standard</option>
+                    <option value="true">Shorter</option>
+                </select>
+                <small class="jt-extra-hint">Matches JanitorAI's Provider response length setting. Standard uses normal replies. Shorter asks JanitorAI for shorter replies, and the change syncs to your JanitorAI account.</small>
+            </div>
             <small class="jt-extra-hint">Changes are saved directly in the running JaniTavern app. Connection settings (port, API key, LAN access, and temperature request overrides) stay in JaniTavern's own Settings.</small>
             <div class="jt-extra-sync-row">
                 <p id="jt_extra_app_status" class="jt-extra-sync-status" role="status" aria-live="polite">Checking JaniTavern...</p>

@@ -7,6 +7,31 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.108 - 2026-12-28
+--------------------
+Added
+- Response length control (Standard / Shorter) in the JaniTavern settings
+  group. It loads shortResponses from GET /jani/app-settings, saves changes
+  through POST /jani/app-settings, and converts the select value to a boolean
+  before saving. Changing it syncs the value to the signed-in JanitorAI
+  account through JaniTavern.
+- The generation sync status now includes the response length confirmed by
+  JanitorAI.
+
+Changed
+- The Response length control stays disabled until JaniTavern settings load
+  and reverts to the last saved value if saving fails.
+- README documents Response length and notes that Import Current Chat includes
+  the latest JanitorAI message, matching the message count JanitorAI displays.
+
+Fixed
+- Nothing.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.107 - 2026-12-27
 --------------------
 Added

@@ -280,6 +280,11 @@ function getBridgeHeaders(extra = {}) {
     return headers;
 }
 
+function formatResponseLength(value) {
+    if (typeof value !== 'boolean') return 'unset';
+    return value ? 'Shorter' : 'Standard';
+}
+
 function describeEffectiveSettings(effective) {
     const parts = [];
     if (typeof effective?.temperature === 'number' && Number.isFinite(effective.temperature)) {
@@ -287,6 +292,9 @@ function describeEffectiveSettings(effective) {
     }
     if (typeof effective?.maxNewTokens === 'number' && Number.isFinite(effective.maxNewTokens)) {
         parts.push(`max tokens ${effective.maxNewTokens}`);
+    }
+    if (typeof effective?.shortResponses === 'boolean') {
+        parts.push(`response length ${formatResponseLength(effective.shortResponses)}`);
     }
     return parts.join(', ');
 }
@@ -378,6 +386,7 @@ function getAppSettingsInputs() {
         sendNewChat: document.getElementById('jt_extra_send_new_chat'),
         sendWholePrompt: document.getElementById('jt_extra_send_whole_prompt'),
         redirectToNewChat: document.getElementById('jt_extra_redirect_new_chat'),
+        shortResponses: document.getElementById('jt_extra_short_responses'),
     };
 }
 
@@ -409,13 +418,15 @@ function applyAppSettingsPayload(payload) {
     if (!settings
         || typeof settings.sendNewChat !== 'boolean'
         || typeof settings.sendWholePrompt !== 'boolean'
-        || typeof settings.redirectToNewChat !== 'boolean') {
+        || typeof settings.redirectToNewChat !== 'boolean'
+        || typeof settings.shortResponses !== 'boolean') {
         throw new Error('JaniTavern returned an unexpected settings response.');
     }
     state.appSettings = {
         sendNewChat: settings.sendNewChat,
         sendWholePrompt: settings.sendWholePrompt,
         redirectToNewChat: settings.redirectToNewChat,
+        shortResponses: settings.shortResponses,
     };
     state.appSettingsLoaded = true;
 }
@@ -427,6 +438,7 @@ function renderAppSettingsUI() {
         if (inputs.sendNewChat) inputs.sendNewChat.checked = settings.sendNewChat;
         if (inputs.sendWholePrompt) inputs.sendWholePrompt.checked = settings.sendWholePrompt;
         if (inputs.redirectToNewChat) inputs.redirectToNewChat.checked = settings.redirectToNewChat;
+        if (inputs.shortResponses) inputs.shortResponses.value = settings.shortResponses ? 'true' : 'false';
     }
     updateAppSettingsAvailability();
 }
@@ -596,6 +608,7 @@ function bindSettingsEvents() {
     const sendNewChatInput = document.getElementById('jt_extra_send_new_chat');
     const sendWholePromptInput = document.getElementById('jt_extra_send_whole_prompt');
     const redirectNewChatInput = document.getElementById('jt_extra_redirect_new_chat');
+    const shortResponsesInput = document.getElementById('jt_extra_short_responses');
     const appReload = document.getElementById('jt_extra_app_reload');
 
     apiKeyInput?.addEventListener('change', () => {
@@ -617,6 +630,10 @@ function bindSettingsEvents() {
 
     redirectNewChatInput?.addEventListener('change', () => {
         saveAppSetting('redirectToNewChat', redirectNewChatInput.checked);
+    });
+
+    shortResponsesInput?.addEventListener('change', () => {
+        saveAppSetting('shortResponses', shortResponsesInput.value === 'true');
     });
 
     appReload?.addEventListener('click', () => {

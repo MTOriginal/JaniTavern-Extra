@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -47,7 +47,7 @@ Each action and the Live Edit button can be hidden under **Extensions -> JaniTav
 
 **Import Current Chat** copies the conversation from the JanitorAI chat that is currently open in the JaniTavern window into a new SillyTavern chat for the selected character. It works with SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and a single character selected (not a group).
 
-1. The extension calls JaniTavern's `POST /jani/import-current-chat` endpoint. JaniTavern reads the open JanitorAI chat, exports its messages as an HTML transcript, and restructures that transcript into SillyTavern's JSON chat format. Non-selected reply alternatives are skipped, and continuation chunks are folded into the reply they continue.
+1. The extension calls JaniTavern's `POST /jani/import-current-chat` endpoint. JaniTavern reads the open JanitorAI chat, exports its messages as an HTML transcript, and restructures that transcript into SillyTavern's JSON chat format. The import includes the latest JanitorAI message; non-selected reply alternatives are skipped, and continuation chunks are folded into the reply they continue.
 2. The extension submits the JSON file to SillyTavern's own `/api/chats/import` endpoint for the selected character. SillyTavern converts it to its native chat file and saves it.
 3. The extension opens the imported chat automatically.
 
@@ -96,21 +96,22 @@ If JaniTavern rejects the edit or is unreachable, the edit stays saved in SillyT
 
 ## JaniTavern settings
 
-The **JaniTavern settings** group under **Extensions -> JaniTavern Extra** loads the running app's chat behavior through `GET /jani/app-settings` and saves each change immediately through `POST /jani/app-settings`:
+The **JaniTavern settings** group under **Extensions -> JaniTavern Extra** loads the running app's chat behavior and response length through `GET /jani/app-settings` and saves each change immediately through `POST /jani/app-settings`:
 
 - **Start a new JanitorAI chat for every prompt** (`sendNewChat`)
 - **Send SillyTavern Whole Prompt** (`sendWholePrompt`)
 - **Switch the JanitorAI window to each new chat** (`redirectToNewChat`)
+- **Response length** (`shortResponses`: **Standard** or **Shorter**)
 
-The values are validated, written to JaniTavern's `settings.json`, and broadcast live to JaniTavern's Settings dialog and status summary. Connection settings (port, API key, LAN access) and the temperature request-override toggle stay in JaniTavern's own Settings and cannot be changed remotely.
+The values are validated, written to JaniTavern's `settings.json`, and broadcast live to JaniTavern's Settings dialog and status summary. **Response length** matches JanitorAI's Provider response length setting: Standard uses normal replies and Shorter asks JanitorAI for shorter replies. Changing it saves in JaniTavern and syncs to the signed-in JanitorAI account; if that sync fails, the local setting stays saved and JaniTavern logs a warning. Connection settings (port, API key, LAN access) and the temperature request-override toggle stay in JaniTavern's own Settings and cannot be changed remotely.
 
-The group uses the same Base URL and API key as the other actions, so it works from SillyTavern on another device when LAN mode and the API key are configured. If JaniTavern is unreachable or rejects the request, the status line shows the reason and the toggle reverts to the last saved value. Click **Reload** after starting or restarting JaniTavern or changing its connection settings.
+The group uses the same Base URL and API key as the other actions, so it works from SillyTavern on another device when LAN mode and the API key are configured. If JaniTavern is unreachable or rejects the request, the status line shows the reason and the control reverts to the last saved value. Click **Reload** after starting or restarting JaniTavern or changing its connection settings.
 
 ## Generation controls
 
 **Temperature** and **Max response tokens** under **Extensions -> JaniTavern Extra** write to SillyTavern's chat completion settings and push the values live to JaniTavern through its `POST /jani/generation-settings` endpoint. JaniTavern applies them to the signed-in JanitorAI account through the open page when available, with a `PATCH /hampter/api-settings` fallback, reads back the effective values, and returns them to this panel and to JaniTavern's Console.
 
-A status line shows whether JaniTavern confirmed the change. Use **Sync now** after starting or restarting JaniTavern or signing in to JanitorAI.
+A status line shows whether JaniTavern confirmed the change, including the confirmed response length. Use **Sync now** after starting or restarting JaniTavern or signing in to JanitorAI. **Response length** is changed in the **JaniTavern settings** group above instead of here.
 
 If JaniTavern cannot apply the values to the JanitorAI account, it returns HTTP 502 with code `JANITOR_SYNC_FAILED`. Normal chat requests through JaniTavern still use the saved values because each request carries them, but JanitorAI page helpers keep the account values until a sync succeeds.
 
@@ -132,7 +133,7 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 ## Notes
 
 - **Open New Chat** starts a new JanitorAI chat even when **Switch the JanitorAI window to each new chat** is off, and starts a matching new chat in SillyTavern. It uses the persona currently selected in JanitorAI.
-- **Import Current Chat** imports the chat that is open in the JanitorAI window, not a chat that was just generated without switching to it. SillyTavern's JSON import does not support group chats.
+- **Import Current Chat** imports the chat that is open in the JanitorAI window, not a chat that was just generated without switching to it. It includes the latest JanitorAI message, and the imported message count matches what JanitorAI displays. SillyTavern's JSON import does not support group chats.
 - **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
