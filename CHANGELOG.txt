@@ -1,0 +1,107 @@
+JaniTavern Extra - Changelog
+============================
+
+SillyTavern extension for the JaniTavern desktop bridge.
+Newest changes are listed first. Each release lists Added, Changed, Fixed,
+and Removed items where applicable.
+
+--------------------------------------------------------------------------------
+
+0.1.103 - 2026-12-27
+--------------------
+Added
+- JaniTavern settings group under Extensions -> JaniTavern Extra with three chat
+  behavior controls: Start a new JanitorAI chat for every prompt (sendNewChat),
+  Send SillyTavern Whole Prompt (sendWholePrompt), and Switch the JanitorAI
+  window to each new chat (redirectToNewChat).
+- Live loading from JaniTavern through GET /jani/app-settings and immediate
+  saving through POST /jani/app-settings.
+- Status line and Reload button for the JaniTavern settings group, with clear
+  messages for old JaniTavern builds, missing API keys, LAN mode off, timeouts,
+  unreachable app, and unexpected responses.
+- Automatic revert of a changed checkbox when JaniTavern rejects or does not
+  receive the update.
+- API key changes also reload the JaniTavern settings group.
+- Disabled styling for checkboxes that cannot currently be changed.
+
+Changed
+- The Switch the JanitorAI window to each new chat checkbox is disabled while
+  Start a new JanitorAI chat for every prompt is off, matching JaniTavern.
+- Swipe help text now points to JaniTavern's Settings or JaniTavern Extra's
+  JaniTavern settings for turning off new-chat mode.
+- README documents the synced settings, the excluded connection settings, and
+  LAN usage.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
+0.1.102 - 2026-12-26
+--------------------
+Added
+- Compact JTavern button beside the message box that opens a vertical menu with
+  Enhance, Write, and Swipe actions.
+- Swipe action that arms POST /jani/regenerate, validates the SillyTavern chat
+  and swipe state, starts a swipe on the last reply, verifies that a new swipe
+  alternative was created, and cancels the arm when finished or on error.
+- Show "Swipe" action visibility toggle in the extension settings panel.
+- Responsive styling for the menu and buttons, outside-click and Escape closing,
+  and accessibility attributes for the menu.
+- Clearer handling of busy states during helper and swipe runs.
+
+Changed
+- Enhance and Write moved from separate inline buttons into the JTavern menu.
+- README updated for the JTavern menu, explicit Swipe workflow, and LAN usage.
+
+Removed
+- Separate inline "Enhance my draft" and "Write something for me" buttons.
+
+--------------------------------------------------------------------------------
+
+0.1.101 - 2026-12-25
+--------------------
+Added
+- JaniTavern API key field under Bridge connection.
+- Optional Authorization: Bearer <key> header on generation sync, prompt helper,
+  and later extension requests when an API key is configured.
+- Documentation for using SillyTavern on another device with JaniTavern's LAN
+  mode and API key.
+- Friendlier HTTP 401 and 403 error messages for missing API keys and LAN mode.
+
+Changed
+- Base URL is derived from Chat Completion -> Custom when it points at
+  JaniTavern, with http://127.0.0.1:7777 as the fallback.
+- Requests can use JaniTavern's LAN address as well as localhost.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
+V0.1.0 (initial public release) - 2026-12-25
+---------------------------------------------
+Added
+- First public release of JaniTavern Extra.
+- Enhance and Write prompt helpers that run through JaniTavern's POST
+  /jani/helper page helpers and place the result in the SillyTavern message box.
+- Show/hide toggles for the Enhance and Write buttons.
+- Temperature and Max response tokens controls that write to SillyTavern's
+  chat completion settings and sync live through POST /jani/generation-settings.
+- Sync status line with a Sync now button.
+- README install and usage documentation.
+
+Changed
+- Helpers were routed through JaniTavern's real JanitorAI page helpers instead
+  of running through SillyTavern prompt generation (manifest 1.1.0).
+- README rewritten for public release and credit to MTOriginal (tag V0.1.0).
+
+Removed
+- Nothing.
+
+Notes
+- Pre-release manifest versions before the 0.1.101 numbering: 1.0.0 was the
+  initial extension with helpers using SillyTavern prompt generation and the
+  generation controls; 1.1.0 moved helpers to JaniTavern's /jani/helper endpoint.
+
+--------------------------------------------------------------------------------

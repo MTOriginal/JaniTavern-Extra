@@ -92,3 +92,7 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 - **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - Use **Sync now** after signing in to JanitorAI or restarting either app.
+
+## Changelog
+
+See [CHANGELOG.txt](CHANGELOG.txt) for the release history and what was added, changed, or removed in each version.
