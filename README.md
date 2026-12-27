@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, and **Swipe** actions, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, and **Swipe** actions, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -42,7 +42,7 @@ If the helper times out or fails, JaniTavern restores the original JanitorAI com
 
 ### Swipe
 
-**Swipe** needs JaniTavern in open-chat mode: turn off **Start a new JanitorAI chat for every prompt** in JaniTavern's Settings. SillyTavern must be set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and the last SillyTavern message must be a character reply.
+**Swipe** needs JaniTavern in open-chat mode: turn off **Start a new JanitorAI chat for every prompt** in JaniTavern's Settings or in **Extensions -> JaniTavern Extra -> JaniTavern settings**. SillyTavern must be set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and the last SillyTavern message must be a character reply.
 
 The extension does not try to guess swipes from repeated prompt text. Instead, it:
 
@@ -51,6 +51,18 @@ The extension does not try to guess swipes from repeated prompt text. Instead, i
 3. When SillyTavern sends that generation request, JaniTavern clicks JanitorAI's **Regenerate last answer** button (or moves to the end of the reply alternatives and clicks the next-reply button) and streams the new reply back into SillyTavern.
 
 The extension cancels the armed swipe when the action finishes or fails to start. The armed swipe also expires on JaniTavern after one minute. Normal SillyTavern requests are never turned into swipes automatically.
+
+## JaniTavern settings
+
+The **JaniTavern settings** group under **Extensions -> JaniTavern Extra** loads the running app's chat behavior through `GET /jani/app-settings` and saves each change immediately through `POST /jani/app-settings`:
+
+- **Start a new JanitorAI chat for every prompt** (`sendNewChat`)
+- **Send SillyTavern Whole Prompt** (`sendWholePrompt`)
+- **Switch the JanitorAI window to each new chat** (`redirectToNewChat`)
+
+The values are validated, written to JaniTavern's `settings.json`, and broadcast live to JaniTavern's Settings dialog and status summary. Connection settings (port, API key, LAN access) and the temperature request-override toggle stay in JaniTavern's own Settings and cannot be changed remotely.
+
+The group uses the same Base URL and API key as the other actions, so it works from SillyTavern on another device when LAN mode and the API key are configured. If JaniTavern is unreachable or rejects the request, the status line shows the reason and the toggle reverts to the last saved value. Click **Reload** after starting or restarting JaniTavern or changing its connection settings.
 
 ## Generation controls
 
@@ -64,14 +76,14 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Swipe) and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Swipe), JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
-2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions and sync.
+2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
 3. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**. If JaniTavern has no API key, leave this field empty.
 4. Keep JaniTavern open and signed in to JanitorAI.
 
-When LAN mode is off, the menu action and sync endpoints reject requests from another device with HTTP 403. When LAN mode is on and an API key is configured, they reject requests without the matching key with HTTP 401.
+When LAN mode is off, the menu action, JaniTavern settings, and sync endpoints reject requests from another device with HTTP 403. When LAN mode is on and an API key is configured, they reject requests without the matching key with HTTP 401.
 
 Generation changes require JaniTavern to be open and signed in to JanitorAI.
 

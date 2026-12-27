@@ -30,6 +30,11 @@ const state = {
     menuOpen: false,
     syncController: null,
     syncSequence: 0,
+    appSettings: null,
+    appSettingsLoaded: false,
+    appSettingsBusy: false,
+    appSettingsController: null,
+    appSettingsSequence: 0,
 };
 
 function getStoredSettings() {
@@ -325,6 +330,178 @@ async function syncToJaniTavern() {
     }
 }
 
+function getAppSettingsInputs() {
+    return {
+        sendNewChat: document.getElementById('jt_extra_send_new_chat'),
+        sendWholePrompt: document.getElementById('jt_extra_send_whole_prompt'),
+        redirectToNewChat: document.getElementById('jt_extra_redirect_new_chat'),
+    };
+}
+
+function setAppSettingsStatus(tone, text) {
+    const status = document.getElementById('jt_extra_app_status');
+    if (!status) return;
+    status.textContent = text;
+    status.dataset.state = tone || '';
+}
+
+function updateAppSettingsAvailability() {
+    const inputs = getAppSettingsInputs();
+    const known = state.appSettings;
+    const loaded = state.appSettingsLoaded && Boolean(known);
+    const busy = state.appSettingsBusy;
+    const redirectBlocked = !known || known.sendNewChat === false;
+    for (const [key, input] of Object.entries(inputs)) {
+        if (!input) continue;
+        input.disabled = !loaded || busy || (key === 'redirectToNewChat' && redirectBlocked);
+    }
+    const redirectLabel = document.getElementById('jt_extra_redirect_check');
+    if (redirectLabel) redirectLabel.classList.toggle('is-disabled', redirectBlocked);
+    const reload = document.getElementById('jt_extra_app_reload');
+    if (reload) reload.disabled = busy;
+}
+
+function applyAppSettingsPayload(payload) {
+    const settings = payload?.settings;
+    if (!settings
+        || typeof settings.sendNewChat !== 'boolean'
+        || typeof settings.sendWholePrompt !== 'boolean'
+        || typeof settings.redirectToNewChat !== 'boolean') {
+        throw new Error('JaniTavern returned an unexpected settings response.');
+    }
+    state.appSettings = {
+        sendNewChat: settings.sendNewChat,
+        sendWholePrompt: settings.sendWholePrompt,
+        redirectToNewChat: settings.redirectToNewChat,
+    };
+    state.appSettingsLoaded = true;
+}
+
+function renderAppSettingsUI() {
+    const inputs = getAppSettingsInputs();
+    const settings = state.appSettings;
+    if (settings) {
+        if (inputs.sendNewChat) inputs.sendNewChat.checked = settings.sendNewChat;
+        if (inputs.sendWholePrompt) inputs.sendWholePrompt.checked = settings.sendWholePrompt;
+        if (inputs.redirectToNewChat) inputs.redirectToNewChat.checked = settings.redirectToNewChat;
+    }
+    updateAppSettingsAvailability();
+}
+
+function appSettingsErrorMessage(response, payload) {
+    if (response.status === 404) {
+        return 'JaniTavern does not have the app settings endpoint. Restart JaniTavern to load the new version.';
+    }
+    if (response.status === 401) {
+        return 'Enter the JaniTavern API key in JaniTavern Extra, then try again.';
+    }
+    if (response.status === 403) {
+        return 'Turn on "Allow connections from other devices on my local network" in JaniTavern, then try again.';
+    }
+    return payload?.error?.message || `JaniTavern returned ${response.status}.`;
+}
+
+function describeAppSettingsFailure(error) {
+    if (error?.name === 'AbortError') return 'JaniTavern did not answer in time.';
+    if (error?.name === 'TypeError') {
+        return 'Could not reach JaniTavern. Keep JaniTavern open and check its Base URL.';
+    }
+    return error?.message || 'Could not reach JaniTavern.';
+}
+
+async function loadAppSettings() {
+    const baseUrl = getJaniTavernBaseUrl();
+    const sequence = ++state.appSettingsSequence;
+    if (state.appSettingsController) state.appSettingsController.abort();
+    const controller = new AbortController();
+    state.appSettingsController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+
+    state.appSettingsBusy = true;
+    setAppSettingsStatus('checking', 'Checking JaniTavern...');
+    updateAppSettingsAvailability();
+
+    try {
+        const response = await fetch(`${baseUrl}/jani/app-settings`, {
+            method: 'GET',
+            headers: getBridgeHeaders(),
+            signal: controller.signal,
+            cache: 'no-store',
+        });
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (sequence !== state.appSettingsSequence) return false;
+        if (!response.ok) throw new Error(appSettingsErrorMessage(response, payload));
+        applyAppSettingsPayload(payload);
+        setAppSettingsStatus('ok', 'Loaded from JaniTavern.');
+        return true;
+    } catch (error) {
+        if (sequence !== state.appSettingsSequence) return false;
+        state.appSettingsLoaded = false;
+        setAppSettingsStatus('error', `Not loaded: ${describeAppSettingsFailure(error)}`);
+        return false;
+    } finally {
+        clearTimeout(timeout);
+        if (sequence === state.appSettingsSequence) {
+            state.appSettingsBusy = false;
+            if (state.appSettingsController === controller) state.appSettingsController = null;
+            renderAppSettingsUI();
+        }
+    }
+}
+
+async function saveAppSetting(key, value) {
+    if (state.appSettingsBusy || !state.appSettingsLoaded || typeof value !== 'boolean') return false;
+    const baseUrl = getJaniTavernBaseUrl();
+    const sequence = ++state.appSettingsSequence;
+    if (state.appSettingsController) state.appSettingsController.abort();
+    const controller = new AbortController();
+    state.appSettingsController = controller;
+    const timeout = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+
+    state.appSettingsBusy = true;
+    setAppSettingsStatus('checking', 'Saving...');
+    updateAppSettingsAvailability();
+
+    try {
+        const response = await fetch(`${baseUrl}/jani/app-settings`, {
+            method: 'POST',
+            headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+            body: JSON.stringify({ [key]: value }),
+            signal: controller.signal,
+            cache: 'no-store',
+        });
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (sequence !== state.appSettingsSequence) return false;
+        if (!response.ok) throw new Error(appSettingsErrorMessage(response, payload));
+        applyAppSettingsPayload(payload);
+        setAppSettingsStatus('ok', 'Saved in JaniTavern.');
+        return true;
+    } catch (error) {
+        if (sequence !== state.appSettingsSequence) return false;
+        const reason = describeAppSettingsFailure(error);
+        setAppSettingsStatus('error', `Not saved: ${reason}`);
+        notify('error', `Could not save JaniTavern setting: ${reason}`);
+        return false;
+    } finally {
+        clearTimeout(timeout);
+        if (sequence === state.appSettingsSequence) {
+            state.appSettingsBusy = false;
+            if (state.appSettingsController === controller) state.appSettingsController = null;
+            renderAppSettingsUI();
+        }
+    }
+}
+
 function handleTemperatureChange() {
     const input = document.getElementById('jt_extra_temperature');
     if (!input) return;
@@ -369,6 +546,10 @@ function bindSettingsEvents() {
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const syncNow = document.getElementById('jt_extra_sync_now');
     const apiKeyInput = document.getElementById('jt_extra_api_key');
+    const sendNewChatInput = document.getElementById('jt_extra_send_new_chat');
+    const sendWholePromptInput = document.getElementById('jt_extra_send_whole_prompt');
+    const redirectNewChatInput = document.getElementById('jt_extra_redirect_new_chat');
+    const appReload = document.getElementById('jt_extra_app_reload');
 
     apiKeyInput?.addEventListener('change', () => {
         const settings = getStoredSettings();
@@ -376,6 +557,23 @@ function bindSettingsEvents() {
         apiKeyInput.value = settings.apiKey;
         saveSettingsDebounced();
         scheduleJaniTavernSync();
+        if (!state.appSettingsBusy) loadAppSettings();
+    });
+
+    sendNewChatInput?.addEventListener('change', () => {
+        saveAppSetting('sendNewChat', sendNewChatInput.checked);
+    });
+
+    sendWholePromptInput?.addEventListener('change', () => {
+        saveAppSetting('sendWholePrompt', sendWholePromptInput.checked);
+    });
+
+    redirectNewChatInput?.addEventListener('change', () => {
+        saveAppSetting('redirectToNewChat', redirectNewChatInput.checked);
+    });
+
+    appReload?.addEventListener('click', () => {
+        loadAppSettings();
     });
 
     enhanceToggle?.addEventListener('change', () => {
@@ -801,4 +999,5 @@ jQuery(async () => {
     renderSettingsUI();
     updateButtonVisibility();
     syncToJaniTavern();
+    loadAppSettings();
 });

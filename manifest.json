@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "MTOriginal",
-    "version": "0.1.102",
+    "version": "0.1.103",
     "homePage": "https://github.com/MTOriginal/JaniTavern-Extra",
-    "description": "JTavern menu, prompt helpers, swipe, and live generation controls for the JaniTavern bridge."
+    "description": "JTavern menu, prompt helpers, swipe, synced JaniTavern settings, and live generation controls for the JaniTavern bridge."
 }
