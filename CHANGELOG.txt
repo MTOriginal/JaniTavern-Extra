@@ -7,6 +7,39 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.104 - 2026-12-27
+--------------------
+Added
+- Continue action in the JTavern menu. It arms POST /jani/continue, asks
+  SillyTavern to continue the last character reply, and lets JaniTavern drive
+  JanitorAI's Continue control while streaming only the appended continuation
+  text into the same SillyTavern message.
+- Live Edit button at the top of the latest SillyTavern character reply. It
+  opens SillyTavern's native message editor, saves the confirmed edit to the
+  SillyTavern message, and sends the edited text to POST /jani/edit so
+  JaniTavern can edit the matching message in the open JanitorAI chat.
+- Show "Continue" action and Show "Live Edit" button visibility toggles in the
+  extension settings panel.
+- Live Edit styling for desktop, mobile, keyboard focus, disabled, and
+  reduced-motion states.
+- README sections documenting Continue, Live Edit, and their requirements.
+
+Changed
+- The JTavern menu now contains Enhance, Write, Swipe, and Continue.
+- Continue temporarily clears an existing message box draft before asking
+  SillyTavern to continue so the draft is not sent as a new user message, then
+  restores it unless new text was typed.
+- Live Edit only mirrors edits that were started from its own button; other
+  SillyTavern edits are left alone.
+- Arming Continue clears a pending Swipe arm on JaniTavern, and arming Swipe
+  clears a pending Continue arm, so only the latest requested open-chat action
+  runs. Cancelling clears only that action's own arm.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.103 - 2026-12-27
 --------------------
 Added

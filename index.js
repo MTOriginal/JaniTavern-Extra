@@ -3,6 +3,7 @@ import {
     renderExtensionTemplateAsync,
 } from '../../../extensions.js';
 import {
+    Generate,
     chat,
     chat_metadata,
     eventSource,
@@ -10,6 +11,7 @@ import {
     getOverswipeBehavior,
     isGenerating,
     isMessageSwipeable,
+    messageEdit,
     saveSettingsDebounced,
     swipe,
     swipeState,
@@ -24,6 +26,7 @@ const MAX_TOKENS_MIN = 1;
 const MAX_TOKENS_MAX = 128000;
 const SYNC_TIMEOUT_MS = 12000;
 const HELPER_TIMEOUT_MS = 135000;
+const EDIT_TIMEOUT_MS = 45000;
 
 const state = {
     busy: false,
@@ -35,6 +38,9 @@ const state = {
     appSettingsBusy: false,
     appSettingsController: null,
     appSettingsSequence: 0,
+    liveEditPendingId: null,
+    liveEditInFlight: 0,
+    liveEditRefreshTimer: null,
 };
 
 function getStoredSettings() {
@@ -70,6 +76,8 @@ function loadSettings() {
         showEnhance: stored.showEnhance !== false,
         showWrite: stored.showWrite !== false,
         showSwipe: stored.showSwipe !== false,
+        showContinue: stored.showContinue !== false,
+        showLiveEdit: stored.showLiveEdit !== false,
         apiKey: typeof stored.apiKey === 'string' ? stored.apiKey.trim() : '',
         temperature: stored.temperature === undefined || stored.temperature === null
             ? fallbackTemperature
@@ -139,15 +147,19 @@ function updateButtonVisibility() {
     const enhance = document.getElementById('jt_extra_enhance');
     const write = document.getElementById('jt_extra_write');
     const swipeAction = document.getElementById('jt_extra_swipe');
-    if (!row || !toggle || !enhance || !write || !swipeAction) return;
+    const continueAction = document.getElementById('jt_extra_continue');
+    updateLiveEditButton();
+    if (!row || !toggle || !enhance || !write || !swipeAction || !continueAction) return;
 
     const showEnhance = settings.showEnhance !== false;
     const showWrite = settings.showWrite !== false;
     const showSwipe = settings.showSwipe !== false;
+    const showContinue = settings.showContinue !== false;
     enhance.classList.toggle('jt-extra-hidden', !showEnhance);
     write.classList.toggle('jt-extra-hidden', !showWrite);
     swipeAction.classList.toggle('jt-extra-hidden', !showSwipe);
-    const showMenu = showEnhance || showWrite || showSwipe;
+    continueAction.classList.toggle('jt-extra-hidden', !showContinue);
+    const showMenu = showEnhance || showWrite || showSwipe || showContinue;
     row.classList.toggle('jt-extra-hidden', !showMenu);
     if (!showMenu) setMenuOpen(false);
 }
@@ -162,6 +174,7 @@ function setBusy(busy) {
     document.querySelectorAll('.jt-extra-toggle, .jt-extra-menu-item').forEach((button) => {
         button.disabled = busy;
     });
+    updateLiveEditButton();
     if (busy) setMenuOpen(false);
 }
 
@@ -170,6 +183,8 @@ function renderSettingsUI() {
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
     const swipeToggle = document.getElementById('jt_extra_show_swipe');
+    const continueToggle = document.getElementById('jt_extra_show_continue');
+    const liveEditToggle = document.getElementById('jt_extra_show_live_edit');
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const apiKeyInput = document.getElementById('jt_extra_api_key');
@@ -177,6 +192,8 @@ function renderSettingsUI() {
     if (enhanceToggle) enhanceToggle.checked = settings.showEnhance !== false;
     if (writeToggle) writeToggle.checked = settings.showWrite !== false;
     if (swipeToggle) swipeToggle.checked = settings.showSwipe !== false;
+    if (continueToggle) continueToggle.checked = settings.showContinue !== false;
+    if (liveEditToggle) liveEditToggle.checked = settings.showLiveEdit !== false;
     if (apiKeyInput && document.activeElement !== apiKeyInput) {
         apiKeyInput.value = settings.apiKey || '';
     }
@@ -542,6 +559,8 @@ function bindSettingsEvents() {
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
     const swipeToggle = document.getElementById('jt_extra_show_swipe');
+    const continueToggle = document.getElementById('jt_extra_show_continue');
+    const liveEditToggle = document.getElementById('jt_extra_show_live_edit');
     const temperatureInput = document.getElementById('jt_extra_temperature');
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const syncNow = document.getElementById('jt_extra_sync_now');
@@ -593,6 +612,20 @@ function bindSettingsEvents() {
     swipeToggle?.addEventListener('change', () => {
         const settings = getStoredSettings();
         settings.showSwipe = swipeToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
+    });
+
+    continueToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showContinue = continueToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
+    });
+
+    liveEditToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showLiveEdit = liveEditToggle.checked;
         saveSettingsDebounced();
         updateButtonVisibility();
     });
@@ -656,6 +689,10 @@ function ensureActionRow() {
                 <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
                 <span>Swipe</span>
             </button>
+            <button type="button" id="jt_extra_continue" class="jt-extra-menu-item" role="menuitem" title="Continue the last reply in the open JanitorAI chat and stream the added text into the same SillyTavern message">
+                <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                <span>Continue</span>
+            </button>
         </div>
         <span id="jt_extra_status" class="jt-extra-status" role="status" aria-live="polite"></span>
     `;
@@ -676,6 +713,10 @@ function ensureActionRow() {
     document.getElementById('jt_extra_swipe')?.addEventListener('click', () => {
         setMenuOpen(false);
         handleSwipeClick();
+    });
+    document.getElementById('jt_extra_continue')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleContinueClick();
     });
     document.addEventListener('pointerdown', (event) => {
         if (!state.menuOpen) return;
@@ -807,6 +848,108 @@ async function cancelRegenerate() {
         await requestRegenerate(true);
     } catch {
         // The one-shot arm expires on its own if JaniTavern is no longer reachable.
+    }
+}
+
+async function requestContinue(cancel = false) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}/jani/continue`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify(cancel ? { cancel: true } : {}),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error('JaniTavern does not have the Continue endpoint. Restart JaniTavern to load the new version.');
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function cancelContinue() {
+    try {
+        await requestContinue(true);
+    } catch {
+        // The one-shot arm expires on its own if JaniTavern is no longer reachable.
+    }
+}
+
+async function requestEdit(text) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), EDIT_TIMEOUT_MS);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}/jani/edit`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify({ text }),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error('JaniTavern does not have the Live Edit endpoint. Restart JaniTavern to load the new version.');
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
     }
 }
 
@@ -973,6 +1116,325 @@ async function runSwipe() {
     }
 }
 
+function getContinueBlockedReason() {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Continue.';
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return 'Open a SillyTavern chat with a character reply before using Continue.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Continue.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Continue.';
+    }
+    if (document.getElementById('curEditTextarea')) {
+        return 'Finish the SillyTavern edit before using Continue.';
+    }
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    if (!lastMessage || lastMessage.is_user) {
+        return 'Get a reply from the character before using Continue.';
+    }
+    if (lastMessage.is_system) {
+        return 'The last SillyTavern message is hidden and cannot be continued.';
+    }
+    if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
+        return 'Scroll to the last SillyTavern reply before using Continue.';
+    }
+    return '';
+}
+
+function handleContinueClick() {
+    if (state.busy) return;
+    const blocked = getContinueBlockedReason();
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runContinue();
+}
+
+async function runContinue() {
+    if (state.busy) return;
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    const textBefore = typeof lastMessage?.mes === 'string' ? lastMessage.mes : '';
+    const textarea = getTextarea();
+    setBusy(true);
+    setActionStatus('loading', 'Asking JaniTavern to continue the last reply...');
+    let armed = false;
+    let clearedDraft = null;
+
+    try {
+        await requestContinue(false);
+        armed = true;
+
+        const blocked = getContinueBlockedReason();
+        if (blocked || chat.length - 1 !== lastId || chat[lastId] !== lastMessage) {
+            throw new Error(blocked || 'The SillyTavern chat changed while waiting for JaniTavern. Try Continue again.');
+        }
+
+        if (textarea && textarea.value) {
+            clearedDraft = textarea.value;
+            textarea.value = '';
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+
+        await Generate('continue');
+
+        if (chat.length - 1 !== lastId || chat[lastId] !== lastMessage) {
+            throw new Error('The SillyTavern chat changed while continuing the last reply.');
+        }
+        const textAfter = typeof lastMessage.mes === 'string' ? lastMessage.mes : '';
+        if (!textAfter || textAfter.length <= textBefore.length) {
+            throw new Error('Continue did not add any text to the last reply. Check the JaniTavern Console for errors.');
+        }
+        setActionStatus('ok', 'Continue finished. Review the updated reply.');
+    } catch (error) {
+        const message = formatError(error);
+        setActionStatus('error', `Continue failed: ${message}`);
+        notify('error', `Continue failed: ${message}`);
+    } finally {
+        if (clearedDraft !== null && textarea && textarea.value === '') {
+            textarea.value = clearedDraft;
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        if (armed) await cancelContinue();
+        setBusy(false);
+    }
+}
+
+function getLatestCharacterMessage() {
+    if (!Array.isArray(chat) || chat.length === 0) return null;
+    const mesId = chat.length - 1;
+    const message = chat[mesId];
+    if (!message || message.is_user || message.is_system) return null;
+    return { mesId, message };
+}
+
+function getLiveEditBlockedReason() {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Live Edit.';
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return 'Open a SillyTavern chat with a character reply before using Live Edit.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Live Edit.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Live Edit.';
+    }
+    if (state.appSettingsLoaded && state.appSettings && state.appSettings.sendNewChat !== false) {
+        return 'Turn off "Start a new JanitorAI chat for every prompt" in JaniTavern settings before using Live Edit.';
+    }
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    if (!lastMessage || lastMessage.is_user) {
+        return 'Get a reply from the character before using Live Edit.';
+    }
+    if (lastMessage.is_system) {
+        return 'The last SillyTavern message is not a character reply.';
+    }
+    if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
+        return 'Scroll to the latest SillyTavern reply before using Live Edit.';
+    }
+    return '';
+}
+
+function createLiveEditBar() {
+    const bar = document.createElement('div');
+    bar.className = 'jt-extra-live-edit-bar';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'jt_extra_live_edit';
+    button.className = 'jt-extra-live-edit-button';
+    button.title = 'Edit the latest SillyTavern reply and save it to JanitorAI when you confirm';
+    button.setAttribute('aria-label', 'Live Edit the latest SillyTavern reply');
+    button.innerHTML = '<i class="fa-solid fa-pen-to-square" aria-hidden="true"></i><span>Live Edit</span>';
+    button.addEventListener('click', handleLiveEditClick);
+    bar.appendChild(button);
+    return bar;
+}
+
+function updateLiveEditButton() {
+    const enabled = getStoredSettings().showLiveEdit !== false;
+    const latest = getLatestCharacterMessage();
+    const host = enabled && latest
+        ? document.querySelector(`#chat .mes[mesid="${latest.mesId}"] .mes_block`)
+        : null;
+    const bars = [...document.querySelectorAll('.jt-extra-live-edit-bar')];
+    let bar = host ? bars.find((el) => el.parentElement === host) || null : null;
+    for (const el of bars) {
+        if (el !== bar) el.remove();
+    }
+    if (!host) return;
+    if (!bar) {
+        bar = createLiveEditBar();
+        host.prepend(bar);
+    }
+    const button = bar.querySelector('.jt-extra-live-edit-button');
+    if (button) {
+        button.disabled = state.busy || state.liveEditInFlight > 0;
+        const editing = latest.mesId === state.liveEditPendingId && Boolean(document.getElementById('curEditTextarea'));
+        button.classList.toggle('is-editing', editing);
+        button.setAttribute('aria-pressed', String(editing));
+    }
+}
+
+function scheduleLiveEditRefresh() {
+    if (state.liveEditRefreshTimer) return;
+    state.liveEditRefreshTimer = window.setTimeout(() => {
+        state.liveEditRefreshTimer = null;
+        updateLiveEditButton();
+    }, 50);
+}
+
+async function handleLiveEditClick(event) {
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (state.busy) return;
+    const latest = getLatestCharacterMessage();
+    const openEditor = document.getElementById('curEditTextarea');
+    if (openEditor) {
+        if (latest && state.liveEditPendingId === latest.mesId) {
+            openEditor.focus();
+            return;
+        }
+        const message = 'Finish or cancel the current SillyTavern edit before using Live Edit.';
+        setActionStatus('error', message);
+        notify('info', message);
+        return;
+    }
+    const blocked = getLiveEditBlockedReason();
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    if (!latest) return;
+    const targetId = latest.mesId;
+    const targetMessage = latest.message;
+    state.liveEditPendingId = targetId;
+    let opened = false;
+    try {
+        await messageEdit(targetId);
+        opened = state.liveEditPendingId === targetId
+            && chat.length - 1 === targetId
+            && chat[targetId] === targetMessage
+            && Boolean(document.getElementById('curEditTextarea'));
+    } catch (error) {
+        const message = formatError(error);
+        state.liveEditPendingId = null;
+        setActionStatus('error', `Live Edit failed: ${message}`);
+        notify('error', `Live Edit failed: ${message}`);
+        return;
+    }
+    if (!opened) {
+        if (state.liveEditPendingId === targetId) state.liveEditPendingId = null;
+        const message = 'SillyTavern did not open the editor for the latest reply. Try again.';
+        setActionStatus('error', message);
+        notify('error', message);
+        return;
+    }
+    const textarea = document.getElementById('curEditTextarea');
+    textarea?.focus();
+    try {
+        if (textarea) textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    } catch {
+        // Some textarea types do not support selection ranges.
+    }
+    setActionStatus('', 'Live Edit is open. Confirm with SillyTavern\'s check mark to save it to JanitorAI.');
+    updateLiveEditButton();
+}
+
+async function syncLiveEditToJaniTavern(text) {
+    const editedText = typeof text === 'string' ? text : '';
+    if (!editedText.trim()) {
+        const message = 'The edited SillyTavern message is empty, so JanitorAI was not updated.';
+        setActionStatus('error', message);
+        notify('warning', message);
+        return;
+    }
+    state.liveEditInFlight += 1;
+    updateLiveEditButton();
+    setActionStatus('loading', 'Saving the edited message to JanitorAI...');
+    try {
+        const result = await requestEdit(editedText);
+        const changed = result?.changed !== false;
+        const message = changed
+            ? 'Edited message saved in SillyTavern and JanitorAI.'
+            : 'Edited message saved in SillyTavern. JanitorAI already had the same text.';
+        setActionStatus('ok', message);
+        notify('success', message);
+    } catch (error) {
+        const message = `Saved in SillyTavern, but JanitorAI was not updated: ${formatError(error)}`;
+        setActionStatus('error', message);
+        notify('error', message);
+    } finally {
+        state.liveEditInFlight = Math.max(0, state.liveEditInFlight - 1);
+        updateLiveEditButton();
+    }
+}
+
+function bindLiveEditEvents() {
+    const refreshEvents = [
+        event_types.CHARACTER_MESSAGE_RENDERED,
+        event_types.USER_MESSAGE_RENDERED,
+        event_types.MESSAGE_EDITED,
+        event_types.MESSAGE_UPDATED,
+        event_types.MESSAGE_SWIPED,
+        event_types.MESSAGE_SENT,
+        event_types.MESSAGE_RECEIVED,
+        event_types.MESSAGE_DELETED,
+        event_types.MESSAGE_SWIPE_DELETED,
+        event_types.CHAT_CHANGED,
+        event_types.CHAT_LOADED,
+        event_types.GENERATION_STARTED,
+        event_types.GENERATION_ENDED,
+        event_types.GENERATION_STOPPED,
+        event_types.MORE_MESSAGES_LOADED,
+    ];
+    for (const name of refreshEvents) {
+        if (!name) continue;
+        eventSource.on(name, () => scheduleLiveEditRefresh());
+    }
+
+    eventSource.on(event_types.MESSAGE_EDITED, (messageId) => {
+        const id = Number(messageId);
+        if (state.liveEditPendingId === null || Number(state.liveEditPendingId) !== id) return;
+        state.liveEditPendingId = null;
+        const editedText = typeof chat[id]?.mes === 'string' ? chat[id].mes : '';
+        scheduleLiveEditRefresh();
+        window.setTimeout(() => {
+            syncLiveEditToJaniTavern(editedText);
+        }, 0);
+    });
+
+    eventSource.on(event_types.MESSAGE_UPDATED, (messageId) => {
+        const id = Number(messageId);
+        if (state.liveEditPendingId === null || Number(state.liveEditPendingId) !== id) return;
+        if (!document.getElementById('curEditTextarea')) {
+            state.liveEditPendingId = null;
+            setActionStatus('', 'Live Edit cancelled.');
+            scheduleLiveEditRefresh();
+        }
+    });
+
+    eventSource.on(event_types.CHAT_CHANGED, () => {
+        if (state.liveEditPendingId !== null) {
+            state.liveEditPendingId = null;
+            setActionStatus('', 'Live Edit cancelled.');
+        }
+        scheduleLiveEditRefresh();
+    });
+}
+
 function bindSillyTavernSettingEvents() {
     const handleStInput = (event) => {
         const target = event.target;
@@ -995,6 +1457,7 @@ jQuery(async () => {
     }
     ensureActionRow();
     bindSillyTavernSettingEvents();
+    bindLiveEditEvents();
     applyGenerationSettingsToSt();
     renderSettingsUI();
     updateButtonVisibility();

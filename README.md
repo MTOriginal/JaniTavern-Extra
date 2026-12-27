@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, and **Swipe** actions, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -21,13 +21,16 @@ SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern)
 
 ## JTavern menu
 
-A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with three actions:
+A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with four actions:
 
 - **Enhance** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
 - **Write** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
 - **Swipe** regenerates the last reply in the open JanitorAI chat and streams it into SillyTavern as a new swipe alternative.
+- **Continue** continues the last reply in the open JanitorAI chat and streams only the appended text into the same SillyTavern message.
 
-Each action can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
+A **Live Edit** button also appears at the top of the latest SillyTavern character reply. Clicking it opens SillyTavern's own message editor; when you confirm the edit, the extension saves the edited text to the SillyTavern message and sends it to JanitorAI to update the matching message in the open chat.
+
+Each action and the Live Edit button can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
 
 ### Enhance and Write
 
@@ -51,6 +54,26 @@ The extension does not try to guess swipes from repeated prompt text. Instead, i
 3. When SillyTavern sends that generation request, JaniTavern clicks JanitorAI's **Regenerate last answer** button (or moves to the end of the reply alternatives and clicks the next-reply button) and streams the new reply back into SillyTavern.
 
 The extension cancels the armed swipe when the action finishes or fails to start. The armed swipe also expires on JaniTavern after one minute. Normal SillyTavern requests are never turned into swipes automatically.
+
+### Continue
+
+**Continue** uses the same requirements as Swipe: JaniTavern in open-chat mode, SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and the last SillyTavern message must be a visible character reply that is not currently being edited.
+
+1. Calls JaniTavern's `POST /jani/continue` endpoint to arm the next open-chat request as a continuation. Arming a continue clears any pending swipe arm, and arming a swipe clears any pending continue arm.
+2. Asks SillyTavern to continue the last reply using its native continue generation. If the SillyTavern message box has a draft, the extension temporarily clears it so SillyTavern does not send the draft as a new user message, then restores the draft afterwards unless you typed something new.
+3. When SillyTavern sends that generation request, JaniTavern clicks JanitorAI's **Continue** control on the latest bot message and streams only the newly appended part of the reply back into the same SillyTavern message.
+
+The extension cancels the armed continuation when the action finishes or fails to start. The armed continuation also expires on JaniTavern after one minute. Normal SillyTavern requests are never turned into continuations automatically.
+
+### Live Edit
+
+**Live Edit** appears at the top of the latest SillyTavern character reply. It requires JaniTavern in open-chat mode and SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL.
+
+1. Clicking **Live Edit** opens SillyTavern's own message editor for the latest character reply. You can edit the text as usual.
+2. Confirm with SillyTavern's green check mark. SillyTavern saves the edited text to the message and closes its editor.
+3. The extension sends the saved text to JaniTavern's `POST /jani/edit` endpoint. JaniTavern clicks JanitorAI's **Edit** button on the latest bot message, replaces the text with the edited text, and clicks the green confirm tick.
+
+If JaniTavern rejects the edit or is unreachable, the edit stays saved in SillyTavern and the extension shows an error telling you that JanitorAI was not updated. If you cancel SillyTavern's editor, nothing is sent to JaniTavern. Ordinary SillyTavern edits that were not started from **Live Edit** are not sent to JanitorAI.
 
 ## JaniTavern settings
 
@@ -76,7 +99,7 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Swipe), JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Swipe and Continue), Live Edit, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
 2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
@@ -91,6 +114,8 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 
 - **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
+- **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
+- **Live Edit** uses SillyTavern's own editor and saves to JanitorAI when you confirm. It only mirrors edits that start from the Live Edit button.
 - Use **Sync now** after signing in to JanitorAI or restarting either app.
 
 ## Changelog
