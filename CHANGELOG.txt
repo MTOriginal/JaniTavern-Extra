@@ -7,6 +7,33 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.107 - 2026-12-27
+--------------------
+Added
+- Open New Chat action at the top of the JTavern menu. It calls
+  POST /jani/new-chat to create a new JanitorAI chat and switch the JanitorAI
+  window to it, then starts a new chat in SillyTavern for the selected
+  character with doNewChat().
+- Import Current Chat action at the top of the JTavern menu. It calls
+  POST /jani/import-current-chat to export the open JanitorAI chat as an HTML
+  transcript and SillyTavern JSON, submits the JSON to SillyTavern's
+  /api/chats/import endpoint for the selected character, and opens the
+  imported chat with openCharacterChat().
+- A divider between Open New Chat and Import Current Chat and the existing
+  Enhance, Write, Swipe, and Continue actions.
+- Show "Open New Chat" action and Show "Import Current Chat" action visibility
+  toggles in the extension settings panel.
+
+Changed
+- The JTavern menu now contains Open New Chat and Import Current Chat above
+  Enhance, Write, Swipe, and Continue.
+- README documents Open New Chat, Import Current Chat, and their requirements.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.104 - 2026-12-27
 --------------------
 Added

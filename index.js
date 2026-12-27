@@ -6,16 +6,23 @@ import {
     Generate,
     chat,
     chat_metadata,
+    characters,
+    doNewChat,
     eventSource,
     event_types,
     getOverswipeBehavior,
+    getRequestHeaders,
     isGenerating,
     isMessageSwipeable,
     messageEdit,
+    name1,
+    openCharacterChat,
     saveSettingsDebounced,
     swipe,
     swipeState,
+    this_chid,
 } from '../../../../script.js';
+import { selected_group } from '../../../group-chats.js';
 import { OVERSWIPE_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from '../../../constants.js';
 import { oai_settings } from '../../../openai.js';
 
@@ -27,6 +34,8 @@ const MAX_TOKENS_MAX = 128000;
 const SYNC_TIMEOUT_MS = 12000;
 const HELPER_TIMEOUT_MS = 135000;
 const EDIT_TIMEOUT_MS = 45000;
+const NEW_CHAT_TIMEOUT_MS = 30000;
+const IMPORT_CHAT_TIMEOUT_MS = 60000;
 
 const state = {
     busy: false,
@@ -73,6 +82,8 @@ function loadSettings() {
     const fallbackTemperature = clampTemperature(oai_settings?.temp_openai, 1);
     const fallbackMaxTokens = clampMaxTokens(oai_settings?.openai_max_tokens, 2048);
     const settings = {
+        showOpenNewChat: stored.showOpenNewChat !== false,
+        showImportCurrentChat: stored.showImportCurrentChat !== false,
         showEnhance: stored.showEnhance !== false,
         showWrite: stored.showWrite !== false,
         showSwipe: stored.showSwipe !== false,
@@ -144,22 +155,33 @@ function updateButtonVisibility() {
     const settings = getStoredSettings();
     const row = document.getElementById('jt_extra_actions');
     const toggle = document.getElementById('jt_extra_toggle');
+    const openNewChat = document.getElementById('jt_extra_open_new_chat');
+    const importCurrentChat = document.getElementById('jt_extra_import_current_chat');
+    const divider = document.getElementById('jt_extra_menu_divider');
     const enhance = document.getElementById('jt_extra_enhance');
     const write = document.getElementById('jt_extra_write');
     const swipeAction = document.getElementById('jt_extra_swipe');
     const continueAction = document.getElementById('jt_extra_continue');
     updateLiveEditButton();
-    if (!row || !toggle || !enhance || !write || !swipeAction || !continueAction) return;
+    if (!row || !toggle || !openNewChat || !importCurrentChat || !divider
+        || !enhance || !write || !swipeAction || !continueAction) return;
 
+    const showOpenNewChat = settings.showOpenNewChat !== false;
+    const showImportCurrentChat = settings.showImportCurrentChat !== false;
     const showEnhance = settings.showEnhance !== false;
     const showWrite = settings.showWrite !== false;
     const showSwipe = settings.showSwipe !== false;
     const showContinue = settings.showContinue !== false;
+    openNewChat.classList.toggle('jt-extra-hidden', !showOpenNewChat);
+    importCurrentChat.classList.toggle('jt-extra-hidden', !showImportCurrentChat);
     enhance.classList.toggle('jt-extra-hidden', !showEnhance);
     write.classList.toggle('jt-extra-hidden', !showWrite);
     swipeAction.classList.toggle('jt-extra-hidden', !showSwipe);
     continueAction.classList.toggle('jt-extra-hidden', !showContinue);
-    const showMenu = showEnhance || showWrite || showSwipe || showContinue;
+    const showChatManagement = showOpenNewChat || showImportCurrentChat;
+    const showActions = showEnhance || showWrite || showSwipe || showContinue;
+    divider.classList.toggle('jt-extra-hidden', !(showChatManagement && showActions));
+    const showMenu = showChatManagement || showActions;
     row.classList.toggle('jt-extra-hidden', !showMenu);
     if (!showMenu) setMenuOpen(false);
 }
@@ -180,6 +202,8 @@ function setBusy(busy) {
 
 function renderSettingsUI() {
     const settings = getStoredSettings();
+    const openNewChatToggle = document.getElementById('jt_extra_show_open_new_chat');
+    const importCurrentChatToggle = document.getElementById('jt_extra_show_import_current_chat');
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
     const swipeToggle = document.getElementById('jt_extra_show_swipe');
@@ -189,6 +213,8 @@ function renderSettingsUI() {
     const maxTokensInput = document.getElementById('jt_extra_max_tokens');
     const apiKeyInput = document.getElementById('jt_extra_api_key');
 
+    if (openNewChatToggle) openNewChatToggle.checked = settings.showOpenNewChat !== false;
+    if (importCurrentChatToggle) importCurrentChatToggle.checked = settings.showImportCurrentChat !== false;
     if (enhanceToggle) enhanceToggle.checked = settings.showEnhance !== false;
     if (writeToggle) writeToggle.checked = settings.showWrite !== false;
     if (swipeToggle) swipeToggle.checked = settings.showSwipe !== false;
@@ -556,6 +582,8 @@ function handleMaxTokensChange() {
 }
 
 function bindSettingsEvents() {
+    const openNewChatToggle = document.getElementById('jt_extra_show_open_new_chat');
+    const importCurrentChatToggle = document.getElementById('jt_extra_show_import_current_chat');
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
     const swipeToggle = document.getElementById('jt_extra_show_swipe');
@@ -593,6 +621,20 @@ function bindSettingsEvents() {
 
     appReload?.addEventListener('click', () => {
         loadAppSettings();
+    });
+
+    openNewChatToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showOpenNewChat = openNewChatToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
+    });
+
+    importCurrentChatToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showImportCurrentChat = importCurrentChatToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
     });
 
     enhanceToggle?.addEventListener('change', () => {
@@ -677,6 +719,15 @@ function ensureActionRow() {
             <i class="fa-solid fa-chevron-up jt-extra-caret" aria-hidden="true"></i>
         </button>
         <div id="jt_extra_menu" class="jt-extra-menu jt-extra-hidden" role="menu" aria-label="JaniTavern actions">
+            <button type="button" id="jt_extra_open_new_chat" class="jt-extra-menu-item" role="menuitem" title="Open a new chat in SillyTavern and start a new chat in JanitorAI">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                <span>Open New Chat</span>
+            </button>
+            <button type="button" id="jt_extra_import_current_chat" class="jt-extra-menu-item" role="menuitem" title="Export the current JanitorAI chat and import it into SillyTavern">
+                <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+                <span>Import Current Chat</span>
+            </button>
+            <div id="jt_extra_menu_divider" class="jt-extra-menu-divider" role="separator" aria-hidden="true"></div>
             <button type="button" id="jt_extra_enhance" class="jt-extra-menu-item" role="menuitem" title="Polish the draft in the message box with JanitorAI">
                 <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
                 <span>Enhance</span>
@@ -701,6 +752,14 @@ function ensureActionRow() {
     document.getElementById('jt_extra_toggle')?.addEventListener('click', (event) => {
         event.stopPropagation();
         setMenuOpen(!state.menuOpen);
+    });
+    document.getElementById('jt_extra_open_new_chat')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleOpenNewChatClick();
+    });
+    document.getElementById('jt_extra_import_current_chat')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleImportCurrentChatClick();
     });
     document.getElementById('jt_extra_enhance')?.addEventListener('click', () => {
         setMenuOpen(false);
@@ -950,6 +1009,237 @@ async function requestEdit(text) {
         return payload;
     } finally {
         clearTimeout(timeout);
+    }
+}
+
+async function requestBridgeAction(path, label, timeoutMs) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}${path}`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: '{}',
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error(`JaniTavern does not have the ${label} endpoint. Restart JaniTavern to load the new version.`);
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+function getSelectedCharacter() {
+    if (selected_group || this_chid === undefined) return null;
+    return characters[this_chid] || null;
+}
+
+function getOpenNewChatBlockedReason() {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Open New Chat.';
+    }
+    if (!getSelectedCharacter()) {
+        return 'Select a SillyTavern character (not a group) before using Open New Chat.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Open New Chat.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Open New Chat.';
+    }
+    return '';
+}
+
+function getImportCurrentChatBlockedReason() {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Import Current Chat.';
+    }
+    const character = getSelectedCharacter();
+    if (!character) {
+        return 'Select a SillyTavern character (not a group) before using Import Current Chat.';
+    }
+    if (!character.avatar) {
+        return 'The selected SillyTavern character has no avatar file to import the chat into.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Import Current Chat.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Import Current Chat.';
+    }
+    if (document.getElementById('curEditTextarea')) {
+        return 'Finish the SillyTavern edit before using Import Current Chat.';
+    }
+    return '';
+}
+
+function handleOpenNewChatClick() {
+    if (state.busy) return;
+    const blocked = getOpenNewChatBlockedReason();
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runOpenNewChat();
+}
+
+async function runOpenNewChat() {
+    if (state.busy) return;
+    const chid = this_chid;
+    const character = characters[chid];
+    const beforeChat = character?.chat;
+    setBusy(true);
+    setActionStatus('loading', 'Opening a new chat in JanitorAI and SillyTavern...');
+    let bridgeOpened = false;
+
+    try {
+        const result = await requestBridgeAction('/jani/new-chat', 'Open New Chat', NEW_CHAT_TIMEOUT_MS);
+        bridgeOpened = true;
+
+        if (String(this_chid) !== String(chid) || selected_group || characters[chid] !== character) {
+            throw new Error('The SillyTavern character changed while JaniTavern was opening the chat.');
+        }
+
+        await doNewChat();
+        if (String(this_chid) !== String(chid) || characters[chid] !== character) {
+            throw new Error('The SillyTavern character changed while opening the new chat.');
+        }
+        if (!characters[chid]?.chat || characters[chid].chat === beforeChat) {
+            throw new Error('SillyTavern did not open a new chat. Close any open character creation menu and try again.');
+        }
+
+        const name = result?.characterName ? ` with ${result.characterName}` : '';
+        const message = `New chat opened in SillyTavern and JanitorAI${name}.`;
+        setActionStatus('ok', message);
+        notify('success', message);
+    } catch (error) {
+        const detail = formatError(error);
+        const message = bridgeOpened
+            ? `New JanitorAI chat opened, but SillyTavern did not open a new chat: ${detail}`
+            : `Open New Chat failed: ${detail}`;
+        setActionStatus('error', message);
+        notify('error', message);
+    } finally {
+        setBusy(false);
+    }
+}
+
+function handleImportCurrentChatClick() {
+    if (state.busy) return;
+    const blocked = getImportCurrentChatBlockedReason();
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runImportCurrentChat();
+}
+
+async function runImportCurrentChat() {
+    if (state.busy) return;
+    const chid = this_chid;
+    const character = characters[chid];
+    setBusy(true);
+    setActionStatus('loading', 'Exporting the current JanitorAI chat and importing it into SillyTavern...');
+
+    try {
+        const result = await requestBridgeAction('/jani/import-current-chat', 'Import Current Chat', IMPORT_CHAT_TIMEOUT_MS);
+        const messages = Array.isArray(result?.json?.messages) ? result.json.messages : null;
+        if (!messages || messages.length === 0) {
+            throw new Error('The open JanitorAI chat has no messages to import.');
+        }
+        if (String(this_chid) !== String(chid) || selected_group || characters[chid] !== character) {
+            throw new Error('The SillyTavern character changed while the chat was being exported. Try again.');
+        }
+
+        const fileName = String(result?.fileName || 'JanitorAI chat.json');
+        const chatFile = new File(
+            [JSON.stringify(result.json)],
+            fileName.toLowerCase().endsWith('.json') ? fileName : `${fileName}.json`,
+            { type: 'application/json' },
+        );
+        const form = new FormData();
+        form.set('file_type', 'json');
+        form.set('avatar', chatFile);
+        form.set('user_name', name1 || 'User');
+        form.set('avatar_url', character.avatar);
+        form.set('character_name', character.name || 'Character');
+
+        let response;
+        try {
+            response = await fetch('/api/chats/import', {
+                method: 'POST',
+                headers: getRequestHeaders({ omitContentType: true }),
+                body: form,
+                cache: 'no-cache',
+            });
+        } catch {
+            throw new Error('Could not reach SillyTavern to import the chat file.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (!response.ok) {
+            throw new Error(response.status === 400
+                ? 'SillyTavern rejected the import. Check the selected character and try again.'
+                : `SillyTavern returned ${response.status} while importing the chat.`);
+        }
+        if (!payload?.res || !Array.isArray(payload.fileNames) || payload.fileNames.length === 0) {
+            throw new Error('SillyTavern could not import the chat file.');
+        }
+
+        const importedFile = String(payload.fileNames[0]).replace(/\.jsonl$/i, '');
+        await openCharacterChat(importedFile);
+        if (characters[chid]?.chat !== importedFile) {
+            throw new Error('SillyTavern did not open the imported chat.');
+        }
+
+        const message = `Imported ${messages.length} message(s) from the current JanitorAI chat into SillyTavern.`;
+        setActionStatus('ok', message);
+        notify('success', message);
+    } catch (error) {
+        const message = `Import Current Chat failed: ${formatError(error)}`;
+        setActionStatus('error', message);
+        notify('error', message);
+    } finally {
+        setBusy(false);
     }
 }
 

@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -21,16 +21,35 @@ SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern)
 
 ## JTavern menu
 
-A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with four actions:
+A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with six actions, divided into chat management and writing tools:
 
+- **Open New Chat** opens a new chat in SillyTavern and a new chat in JanitorAI for the selected character, then switches the JanitorAI window to the new chat.
+- **Import Current Chat** exports the open JanitorAI chat as an HTML transcript and conversation JSON, imports the conversation as a SillyTavern chat for the selected character, and opens it.
 - **Enhance** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
 - **Write** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
 - **Swipe** regenerates the last reply in the open JanitorAI chat and streams it into SillyTavern as a new swipe alternative.
 - **Continue** continues the last reply in the open JanitorAI chat and streams only the appended text into the same SillyTavern message.
 
+**Open New Chat** and **Import Current Chat** appear above **Enhance**, **Write**, **Swipe**, and **Continue**, separated by a divider.
+
 A **Live Edit** button also appears at the top of the latest SillyTavern character reply. Clicking it opens SillyTavern's own message editor; when you confirm the edit, the extension saves the edited text to the SillyTavern message and sends it to JanitorAI to update the matching message in the open chat.
 
 Each action and the Live Edit button can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
+
+### Open New Chat
+
+**Open New Chat** starts a fresh chat in both SillyTavern and JanitorAI, then navigates the JanitorAI window to the new JanitorAI chat. It works with SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, a single character selected (not a group), and JanitorAI open on a character chat.
+
+1. The extension calls JaniTavern's `POST /jani/new-chat` endpoint. JaniTavern creates a new JanitorAI chat for the current character and persona, updates the active target, and switches the JanitorAI window to it regardless of the **Switch the JanitorAI window to each new chat** setting.
+2. The extension then asks SillyTavern to start a new chat for the selected character using SillyTavern's own new-chat flow.
+
+### Import Current Chat
+
+**Import Current Chat** copies the conversation from the JanitorAI chat that is currently open in the JaniTavern window into a new SillyTavern chat for the selected character. It works with SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL, and a single character selected (not a group).
+
+1. The extension calls JaniTavern's `POST /jani/import-current-chat` endpoint. JaniTavern reads the open JanitorAI chat, exports its messages as an HTML transcript, and restructures that transcript into SillyTavern's JSON chat format. Non-selected reply alternatives are skipped, and continuation chunks are folded into the reply they continue.
+2. The extension submits the JSON file to SillyTavern's own `/api/chats/import` endpoint for the selected character. SillyTavern converts it to its native chat file and saves it.
+3. The extension opens the imported chat automatically.
 
 ### Enhance and Write
 
@@ -99,7 +118,7 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Swipe and Continue), Live Edit, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Live Edit, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
 2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
@@ -112,6 +131,8 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 
 ## Notes
 
+- **Open New Chat** starts a new JanitorAI chat even when **Switch the JanitorAI window to each new chat** is off, and starts a matching new chat in SillyTavern. It uses the persona currently selected in JanitorAI.
+- **Import Current Chat** imports the chat that is open in the JanitorAI window, not a chat that was just generated without switching to it. SillyTavern's JSON import does not support group chats.
 - **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
