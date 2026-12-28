@@ -1818,8 +1818,9 @@ async function handleImportCharactersClick() {
 
 function buildSillyTavernCard(character) {
     const name = String(character?.name || 'Unnamed character').trim() || 'Unnamed character';
-    const description = String(character?.description || '').trim();
-    const personality = String(character?.personality || '').trim();
+    const bio = String(character?.description || '').trim();
+    const description = String(character?.personality || '').trim();
+    const personality = '';
     const scenario = String(character?.scenario || '').trim();
     const firstMessage = String(character?.firstMessage || '').trim();
     const exampleDialogs = String(character?.exampleDialogs || '').trim();
@@ -1833,7 +1834,9 @@ function buildSillyTavernCard(character) {
     const alternateGreetings = Array.isArray(character?.alternateGreetings)
         ? character.alternateGreetings.map((item) => String(item || '').trim()).filter(Boolean)
         : [];
-    const notes = ['Imported from JanitorAI with JaniTavern Extra.'];
+    const notes = [];
+    if (bio) notes.push(bio);
+    notes.push('Imported from JanitorAI with JaniTavern Extra.');
     if (creator) notes.push(`Creator: ${creator}`);
     if (!character?.owned) {
         notes.push('Some JanitorAI prompt fields may be hidden for characters you do not own; only the readable fields were imported.');
@@ -2583,7 +2586,7 @@ function getSwipeNavBlockedReason(direction, info = getLatestSwipeInfo()) {
 function handleSwipeNavClick(direction) {
     if (state.busy) return;
     const info = getLatestSwipeInfo();
-    if (direction === 'next' && info && info.swipeId >= info.swipeCount - 1) {
+    if (direction === 'next' && info && info.mesId > 0 && info.swipeId >= info.swipeCount - 1) {
         handleSwipeClick();
         return;
     }
@@ -2881,6 +2884,9 @@ function getLiveEditBlockedReason() {
     if (lastMessage.is_system) {
         return 'The last SillyTavern message is not a character reply.';
     }
+    if (lastId === 0) {
+        return 'JanitorAI cannot edit the first message. Send a message and use Live Edit on a later character reply.';
+    }
     if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
         return 'Scroll to the latest SillyTavern reply before using Live Edit.';
     }
@@ -2905,7 +2911,7 @@ function createLiveEditBar() {
 function updateLiveEditButton() {
     const enabled = getStoredSettings().showLiveEdit !== false;
     const latest = getLatestCharacterMessage();
-    const host = enabled && latest
+    const host = enabled && latest && latest.mesId > 0
         ? document.querySelector(`#chat .mes[mesid="${latest.mesId}"] .mes_block`)
         : null;
     const bars = [...document.querySelectorAll('.jt-extra-live-edit-bar')];

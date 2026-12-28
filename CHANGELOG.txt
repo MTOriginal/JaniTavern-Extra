@@ -7,6 +7,37 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.111 - 2026-12-28
+--------------------
+Added
+- Nothing.
+
+Changed
+- Character Management imports now put JanitorAI Personality into
+  SillyTavern Description and JanitorAI Bio at the top of SillyTavern
+  Creator's Notes, above the default import note (Imported from JanitorAI
+  with JaniTavern Extra. and Creator: <name>). SillyTavern Personality
+  Summary is left empty.
+- README documents the new character field mapping, initial-greeting swipe
+  synchronization, and the Live Edit availability on later replies.
+
+Fixed
+- Initial-greeting swipe arrows now move between JanitorAI's alternate
+  greetings and SillyTavern's first-message swipes together instead of
+  reporting that JanitorAI is already on the last reply alternative.
+- Live Edit is hidden and blocked on the initial greeting because JanitorAI
+  cannot edit first messages; it still works on later character replies.
+- Character Management now reads favorites from the favorite character ID
+  list and pages through all characters from chats, so favorite-only and
+  chat-only characters are included instead of only owned characters.
+- Imported first messages and alternate greetings now follow JanitorAI's
+  first_messages order instead of preferring the legacy first_message field.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.110 - 2026-12-28
 --------------------
 Added
