@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "MTOriginal",
-    "version": "0.1.109",
+    "version": "0.1.110",
     "homePage": "https://github.com/MTOriginal/JaniTavern-Extra",
-    "description": "JTavern menu with new chat, chat import, prompt helpers, swipe, continue, and live edit, plus synced swipe arrows, JaniTavern settings, and live generation controls for the JaniTavern bridge."
+    "description": "JTavern menu with new chat, chat import, prompt helpers, swipe, continue, and live edit, Chat Management with JanitorAI character sync and SillyTavern PNG import, synced swipe arrows, JaniTavern settings, and live generation controls for the JaniTavern bridge."
 }

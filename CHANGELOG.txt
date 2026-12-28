@@ -7,6 +7,39 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.110 - 2026-12-28
+--------------------
+Added
+- Chat Management button beside the JTavern button. It opens a centered Chat
+  Management window with Character Management and Chat Management tabs, a
+  separator, and a content area below the tabs.
+- Character Management tab with Sync characters, which scans owned JanitorAI
+  characters (public and private), favorites, and characters from your chats
+  through JaniTavern's POST /jani/characters/scan endpoint and polls progress
+  through GET /jani/characters/scan/{jobId}.
+- Scan results show how many characters were found, read, and could not be
+  read, with source and per-character issue details. Readable characters are
+  selected by default for import.
+- Import selected renders each JanitorAI portrait into a PNG character card
+  with a V2 character card and imports it through SillyTavern's
+  /api/characters/import endpoint, then refreshes SillyTavern's character list.
+  Rows show imported or failed state per character.
+- Chat Management tab with a placeholder for future tools.
+
+Changed
+- The JTavern action row can show the new Chat Management button even when
+  every JTavern menu action is hidden.
+- README documents Chat Management, character scanning, portrait import, and
+  how hidden prompts on characters you do not own are handled.
+
+Fixed
+- Nothing.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.109 - 2026-12-28
 --------------------
 Added

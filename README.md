@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, synced **previous / next swipe** arrows with a position counter below the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Chat Management** button beside it for syncing JanitorAI characters and importing them into SillyTavern, a **Live Edit** button above the latest character reply, synced **previous / next swipe** arrows with a position counter below the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -18,6 +18,26 @@ SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern)
 3. Reload SillyTavern. The extension panel appears under **Extensions -> JaniTavern Extra**.
 4. Point SillyTavern at JaniTavern: **Chat Completion -> Custom (OpenAI-compatible)**, Base URL `http://127.0.0.1:7777/v1` (or the LAN URL shown in JaniTavern), model `janitorai`.
 5. If JaniTavern has an API key set, enter the same key under **Extensions -> JaniTavern Extra -> JaniTavern API key**.
+
+## Chat Management
+
+A **Chat Management** button appears next to **JTavern** in SillyTavern's chat bar. Clicking it opens a centered window with tabs at the top, a separator below them, and the selected tab's content underneath. The window can be closed with the close button, Escape, or by clicking the dimmed background.
+
+### Character Management
+
+The **Character Management** tab syncs your JanitorAI characters and imports the ones you choose into SillyTavern:
+
+1. Click **Sync characters**. The extension starts a scan through JaniTavern's `POST /jani/characters/scan` endpoint, then polls `GET /jani/characters/scan/{jobId}` while JaniTavern reads characters one by one. Progress shows how many characters were found, which character is being read, and how many were read or could not be read.
+2. JaniTavern collects your owned characters (public and private), your favorites, and characters from your JanitorAI chats, removes duplicates, and reads each character's details, including name, portrait image, and description.
+3. When the scan finishes, results show the found, read, and could-not-read counts. Source errors and per-character failures or warnings are listed in the issue panel. Readable characters appear in a list with portrait, name, source and public/private badges, and a description preview, and are selected by default.
+4. Untick any characters you do not want, then click **Import selected** (there is one import action for the whole selection). For each character, the extension draws the JanitorAI portrait onto a 512x768 PNG character card, embeds a V2 character card with the name, description, personality, scenario, first message, alternate greetings, example dialogs, creator, and tags, and uploads it through SillyTavern's own `/api/characters/import` endpoint. If the portrait cannot be loaded, a gradient initial card is used instead so the character still imports.
+5. Each row shows whether it was imported or failed, and SillyTavern's character list is refreshed after the import finishes.
+
+Characters you do not own may have hidden prompt fields on JanitorAI (personality, scenario, first message, or example dialogs). Those fields are simply left empty in the imported card; the readable name, portrait, description, creator, and tags are still imported, and the card notes that some prompt fields may be hidden. Characters whose details cannot be read at all are reported in the issue list instead of being importable.
+
+### Chat Management tab
+
+The **Chat Management** tab is a placeholder for future chat tools and does not do anything yet.
 
 ## JTavern menu
 
@@ -131,7 +151,7 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Live Edit, the synced swipe arrows, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Chat Management character scans and imports, Live Edit, the synced swipe arrows, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
 2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
@@ -151,6 +171,7 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 - **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Live Edit** uses SillyTavern's own editor and saves to JanitorAI when you confirm. It only mirrors edits that start from the Live Edit button.
 - The **swipe arrows** move SillyTavern and the open JanitorAI chat between existing reply alternatives; **>** on the last SillyTavern swipe generates a new swipe like the menu **Swipe** action.
+- **Chat Management** needs JaniTavern open and signed in to JanitorAI. **Sync characters** reads owned public and private characters, favorites, and characters from your chats; a character found in more than one place is listed once with all of its sources. Non-owned characters can have hidden prompt fields, so only their readable fields are imported.
 - Use **Sync now** after signing in to JanitorAI or restarting either app.
 
 ## Changelog
