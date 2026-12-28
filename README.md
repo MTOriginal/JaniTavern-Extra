@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Live Edit** button above the latest character reply, synced **previous / next swipe** arrows with a position counter below the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -33,6 +33,8 @@ A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens
 **Open New Chat** and **Import Current Chat** appear above **Enhance**, **Write**, **Swipe**, and **Continue**, separated by a divider.
 
 A **Live Edit** button also appears at the top of the latest SillyTavern character reply. Clicking it opens SillyTavern's own message editor; when you confirm the edit, the extension saves the edited text to the SillyTavern message and sends it to JanitorAI to update the matching message in the open chat.
+
+A small **< 1/2 >** swipe bar also appears at the bottom-left of the latest SillyTavern character reply. The arrows move to the previous or next swipe in SillyTavern and move the open JanitorAI chat to the matching reply alternative at the same time. Clicking **>** on the last SillyTavern swipe runs the same flow as the menu **Swipe** action and generates a new swipe.
 
 Each action and the Live Edit button can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
 
@@ -94,6 +96,16 @@ The extension cancels the armed continuation when the action finishes or fails t
 
 If JaniTavern rejects the edit or is unreachable, the edit stays saved in SillyTavern and the extension shows an error telling you that JanitorAI was not updated. If you cancel SillyTavern's editor, nothing is sent to JaniTavern. Ordinary SillyTavern edits that were not started from **Live Edit** are not sent to JanitorAI.
 
+### Synced swipe arrows
+
+The **<** and **>** swipe arrows sit in a small bar at the bottom-left of the latest SillyTavern character reply, with a counter such as `1/2` between them. The bar needs the same setup as **Swipe**: JaniTavern in open-chat mode (**Start a new JanitorAI chat for every prompt** off) and SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL.
+
+- **<** moves SillyTavern to the previous swipe and calls `POST /jani/swipe` with `{ "direction": "previous" }` so JanitorAI moves to the previous reply alternative too. It is disabled on the first swipe.
+- **>** moves to the next existing swipe in SillyTavern and calls `POST /jani/swipe` with `{ "direction": "next" }` so JanitorAI moves to the next reply alternative too.
+- On the last SillyTavern swipe, **>** behaves exactly like the **Swipe** menu action: it arms `POST /jani/regenerate`, starts a new SillyTavern swipe, and lets JaniTavern generate the new reply alternative in JanitorAI. The new swipe is added and the existing swipes are kept.
+- JanitorAI's reply must already have the target alternative; navigation never generates a new alternative. JaniTavern returns an error if the JanitorAI arrow is missing, disabled, or the target does not exist. If only one side moves, the extension reports which side failed and keeps the change that succeeded.
+- The arrows are disabled while SillyTavern or JaniTavern Extra is busy, generating, swiping, or editing.
+
 ## JaniTavern settings
 
 The **JaniTavern settings** group under **Extensions -> JaniTavern Extra** loads the running app's chat behavior and response length through `GET /jani/app-settings` and saves each change immediately through `POST /jani/app-settings`:
@@ -119,7 +131,7 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Live Edit, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Live Edit, the synced swipe arrows, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
 2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
@@ -138,6 +150,7 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Live Edit** uses SillyTavern's own editor and saves to JanitorAI when you confirm. It only mirrors edits that start from the Live Edit button.
+- The **swipe arrows** move SillyTavern and the open JanitorAI chat between existing reply alternatives; **>** on the last SillyTavern swipe generates a new swipe like the menu **Swipe** action.
 - Use **Sync now** after signing in to JanitorAI or restarting either app.
 
 ## Changelog

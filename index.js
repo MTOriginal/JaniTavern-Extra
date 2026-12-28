@@ -36,6 +36,7 @@ const HELPER_TIMEOUT_MS = 135000;
 const EDIT_TIMEOUT_MS = 45000;
 const NEW_CHAT_TIMEOUT_MS = 30000;
 const IMPORT_CHAT_TIMEOUT_MS = 60000;
+const SWIPE_NAV_TIMEOUT_MS = 15000;
 
 const state = {
     busy: false,
@@ -50,6 +51,8 @@ const state = {
     liveEditPendingId: null,
     liveEditInFlight: 0,
     liveEditRefreshTimer: null,
+    swipeNavRetryTimer: null,
+    swipeNavRetryCount: 0,
 };
 
 function getStoredSettings() {
@@ -1423,6 +1426,278 @@ async function runSwipe() {
     }
 }
 
+async function requestSwipeNavigation(direction) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), SWIPE_NAV_TIMEOUT_MS);
+
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}/jani/swipe`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify({ direction }),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error('JaniTavern does not have the swipe navigation endpoint. Restart JaniTavern to load the new version.');
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+function getLatestSwipeInfo() {
+    const latest = getLatestCharacterMessage();
+    if (!latest) return null;
+    const swipesLength = Array.isArray(latest.message.swipes) ? latest.message.swipes.length : 0;
+    const swipeCount = Math.max(1, swipesLength || 1);
+    const rawId = Number.isInteger(latest.message.swipe_id) ? latest.message.swipe_id : 0;
+    const swipeId = Math.min(swipeCount - 1, Math.max(0, rawId));
+    return { ...latest, swipeCount, swipeId };
+}
+
+function getSwipeNavBlockedReason(direction, info = getLatestSwipeInfo()) {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using the swipe controls.';
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return 'Open a SillyTavern chat with a character reply before using the swipe controls.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using the swipe controls.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using the swipe controls again.';
+    }
+    if (document.getElementById('curEditTextarea')) {
+        return 'Finish the SillyTavern edit before using the swipe controls.';
+    }
+    if (state.appSettingsLoaded && state.appSettings && state.appSettings.sendNewChat !== false) {
+        return 'Turn off "Start a new JanitorAI chat for every prompt" in JaniTavern settings before using the swipe controls.';
+    }
+    if (!info) {
+        return 'Get a reply from the character before using the swipe controls.';
+    }
+    const { mesId, message, swipeId, swipeCount } = info;
+    if (!isMessageSwipeable(mesId, message)) {
+        return 'The latest SillyTavern message cannot be swiped.';
+    }
+    if (!document.querySelector(`#chat .mes[mesid="${mesId}"]`)) {
+        return 'Scroll to the latest SillyTavern reply before using the swipe controls.';
+    }
+    if (direction === 'previous' && swipeId <= 0) {
+        return 'This is already the first SillyTavern swipe.';
+    }
+    if (direction === 'next' && swipeId >= swipeCount - 1) {
+        return 'This is already the last SillyTavern swipe.';
+    }
+    return '';
+}
+
+function handleSwipeNavClick(direction) {
+    if (state.busy) return;
+    const info = getLatestSwipeInfo();
+    if (direction === 'next' && info && info.swipeId >= info.swipeCount - 1) {
+        handleSwipeClick();
+        return;
+    }
+    const blocked = getSwipeNavBlockedReason(direction, info);
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runSwipeNavigation(direction, info);
+}
+
+async function runSwipeNavigation(direction, info = getLatestSwipeInfo()) {
+    if (state.busy || !info) return;
+    if (direction !== 'previous' && direction !== 'next') return;
+    const lastId = info.mesId;
+    const lastMessage = info.message;
+    const targetSwipeId = info.swipeId + (direction === 'next' ? 1 : -1);
+    if (targetSwipeId < 0 || targetSwipeId >= info.swipeCount) return;
+    const label = direction === 'next' ? 'next' : 'previous';
+    setBusy(true);
+    setActionStatus('loading', `Moving to the ${label} swipe in SillyTavern and JanitorAI...`);
+
+    try {
+        const [janitorSettled, stSettled] = await Promise.allSettled([
+            requestSwipeNavigation(direction),
+            swipe(null, direction === 'next' ? SWIPE_DIRECTION.RIGHT : SWIPE_DIRECTION.LEFT, {
+                source: SWIPE_SOURCE.SLASH_COMMAND,
+                repeated: false,
+                forceMesId: lastId,
+                forceSwipeId: targetSwipeId,
+            }),
+        ]);
+        const stMoved = stSettled.status === 'fulfilled'
+            && chat[chat.length - 1] === lastMessage
+            && chat[lastId]?.swipe_id === targetSwipeId;
+        if (!stMoved) {
+            const reason = stSettled.status === 'rejected'
+                ? formatError(stSettled.reason)
+                : 'SillyTavern did not switch to the requested swipe.';
+            const message = janitorSettled.status === 'fulfilled'
+                ? `JanitorAI moved, but SillyTavern did not switch swipes: ${reason}`
+                : `Swipe navigation failed: ${reason}`;
+            setActionStatus('error', message);
+            notify('error', message);
+            return;
+        }
+        if (janitorSettled.status === 'rejected') {
+            const message = `SillyTavern moved to swipe ${targetSwipeId + 1}/${info.swipeCount}, but JanitorAI did not move: ${formatError(janitorSettled.reason)}`;
+            setActionStatus('error', message);
+            notify('error', message);
+            return;
+        }
+        setActionStatus('ok', `Swipe ${targetSwipeId + 1}/${info.swipeCount} is active in SillyTavern and JanitorAI.`);
+    } catch (error) {
+        const message = formatError(error);
+        setActionStatus('error', `Swipe navigation failed: ${message}`);
+        notify('error', `Swipe navigation failed: ${message}`);
+    } finally {
+        setBusy(false);
+        updateSwipeNavigation();
+    }
+}
+
+function createSwipeNavigation() {
+    const nav = document.createElement('div');
+    nav.className = 'jt-extra-swipe-nav';
+    nav.setAttribute('role', 'group');
+    nav.setAttribute('aria-label', 'Synced swipe controls');
+
+    const previous = document.createElement('button');
+    previous.type = 'button';
+    previous.className = 'jt-extra-swipe-button jt-extra-swipe-previous';
+    previous.title = 'Previous swipe in SillyTavern and JanitorAI';
+    previous.setAttribute('aria-label', 'Previous swipe');
+    previous.innerHTML = '<i class="fa-solid fa-chevron-left" aria-hidden="true"></i>';
+    previous.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        handleSwipeNavClick('previous');
+    });
+
+    const counter = document.createElement('span');
+    counter.className = 'jt-extra-swipe-counter';
+    counter.setAttribute('aria-live', 'polite');
+
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.className = 'jt-extra-swipe-button jt-extra-swipe-next';
+    next.title = 'Next swipe in SillyTavern and JanitorAI, or generate a new swipe at the end';
+    next.setAttribute('aria-label', 'Next swipe');
+    next.innerHTML = '<i class="fa-solid fa-chevron-right" aria-hidden="true"></i>';
+    next.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        handleSwipeNavClick('next');
+    });
+
+    nav.append(previous, counter, next);
+    return nav;
+}
+
+function isSwipeNavMessage(info) {
+    const message = info?.message;
+    return Boolean(message)
+        && !message.is_user
+        && !message.is_system
+        && message.extra?.swipeable !== false
+        && !message.extra?.isSmallSys;
+}
+
+function clearSwipeNavRetry() {
+    if (state.swipeNavRetryTimer) {
+        clearTimeout(state.swipeNavRetryTimer);
+        state.swipeNavRetryTimer = null;
+    }
+    state.swipeNavRetryCount = 0;
+}
+
+function scheduleSwipeNavRetry() {
+    if (state.swipeNavRetryTimer || state.swipeNavRetryCount >= 40) return;
+    state.swipeNavRetryCount += 1;
+    state.swipeNavRetryTimer = window.setTimeout(() => {
+        state.swipeNavRetryTimer = null;
+        updateSwipeNavigation();
+    }, 150);
+}
+
+function updateSwipeNavigation() {
+    const info = getLatestSwipeInfo();
+    const host = info && isSwipeNavMessage(info)
+        ? document.querySelector(`#chat .mes[mesid="${info.mesId}"] .mes_block`)
+        : null;
+    const navs = [...document.querySelectorAll('.jt-extra-swipe-nav')];
+    let nav = host ? navs.find((el) => el.parentElement === host) || null : null;
+    for (const el of navs) {
+        if (el !== nav) el.remove();
+    }
+    if (!host) {
+        clearSwipeNavRetry();
+        return;
+    }
+    if (!nav) {
+        nav = createSwipeNavigation();
+        host.appendChild(nav);
+    }
+    const previous = nav.querySelector('.jt-extra-swipe-previous');
+    const next = nav.querySelector('.jt-extra-swipe-next');
+    const counter = nav.querySelector('.jt-extra-swipe-counter');
+    const swiping = swipeState !== SWIPE_STATE.NONE;
+    const locked = state.busy
+        || isGenerating()
+        || swiping
+        || Boolean(document.getElementById('curEditTextarea'));
+    if (counter) counter.textContent = `${info.swipeId + 1}/${info.swipeCount}`;
+    nav.dataset.swipeId = String(info.swipeId);
+    nav.dataset.swipeCount = String(info.swipeCount);
+    if (previous) {
+        previous.disabled = locked || info.swipeId <= 0;
+        previous.setAttribute('aria-disabled', String(previous.disabled));
+    }
+    if (next) {
+        next.disabled = locked;
+        next.setAttribute('aria-disabled', String(next.disabled));
+    }
+    if (swiping && !state.busy && !isGenerating()) {
+        scheduleSwipeNavRetry();
+    } else {
+        clearSwipeNavRetry();
+    }
+}
+
 function getContinueBlockedReason() {
     const customUrl = String(oai_settings?.custom_url || '').trim();
     if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
@@ -1580,7 +1855,10 @@ function updateLiveEditButton() {
     for (const el of bars) {
         if (el !== bar) el.remove();
     }
-    if (!host) return;
+    if (!host) {
+        updateSwipeNavigation();
+        return;
+    }
     if (!bar) {
         bar = createLiveEditBar();
         host.prepend(bar);
@@ -1592,6 +1870,7 @@ function updateLiveEditButton() {
         button.classList.toggle('is-editing', editing);
         button.setAttribute('aria-pressed', String(editing));
     }
+    updateSwipeNavigation();
 }
 
 function scheduleLiveEditRefresh() {

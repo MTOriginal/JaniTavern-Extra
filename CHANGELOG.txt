@@ -7,6 +7,30 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.109 - 2026-12-28
+--------------------
+Added
+- Synced previous / next swipe controls with a position counter (for example
+  1/2) at the bottom-left of the latest SillyTavern character reply. Moving
+  between existing swipes updates SillyTavern and the open JanitorAI chat
+  together through the new POST /jani/swipe endpoint.
+- Clicking next on the last SillyTavern swipe runs the same regenerate-and-add
+  swipe flow as the JTavern menu Swipe action.
+
+Changed
+- The swipe arrows are disabled while SillyTavern or JaniTavern Extra is busy,
+  generating, swiping, or editing, and the previous arrow is disabled on the
+  first swipe.
+- README documents the synced swipe controls and the /jani/swipe endpoint.
+
+Fixed
+- Nothing.
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.108 - 2026-12-28
 --------------------
 Added

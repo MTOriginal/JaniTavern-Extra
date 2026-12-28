@@ -202,6 +202,68 @@
     cursor: not-allowed;
 }
 
+/* Synced swipe controls at the bottom-left of the latest SillyTavern character message. */
+.jt-extra-swipe-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 6px 0 0;
+    padding: 2px 6px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    background-color: var(--black30a);
+    color: var(--SmartThemeBodyColor);
+    font-size: 0.85em;
+    line-height: 1.3;
+}
+
+.jt-extra-swipe-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background-color: transparent;
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, filter 120ms ease;
+}
+
+.jt-extra-swipe-button i {
+    pointer-events: none;
+}
+
+.jt-extra-swipe-button:hover:not(:disabled),
+.jt-extra-swipe-button:focus-visible {
+    background-color: var(--black30a);
+    color: var(--SmartThemeQuoteColor);
+}
+
+.jt-extra-swipe-button:active:not(:disabled) {
+    filter: brightness(0.9);
+}
+
+.jt-extra-swipe-button:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor);
+    outline-offset: 2px;
+}
+
+.jt-extra-swipe-button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.jt-extra-swipe-counter {
+    min-width: 2.2em;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+}
+
 /* Extension settings panel. */
 .jt-extra-settings .inline-drawer-content {
     display: flex;
@@ -317,9 +379,18 @@
     .jt-extra-menu-item,
     .jt-extra-sync-button,
     .jt-extra-live-edit-button,
+    .jt-extra-swipe-button,
     .jt-extra-field .text_pole,
     .jt-extra-check {
         min-height: 44px;
+    }
+
+    .jt-extra-swipe-button {
+        width: 40px;
+    }
+
+    .jt-extra-swipe-nav {
+        padding: 0 4px;
     }
 
     .jt-extra-menu {
@@ -331,7 +402,8 @@
     .jt-extra-toggle,
     .jt-extra-toggle .jt-extra-caret,
     .jt-extra-menu-item,
-    .jt-extra-live-edit-button {
+    .jt-extra-live-edit-button,
+    .jt-extra-swipe-button {
         transition: none;
     }
 }
