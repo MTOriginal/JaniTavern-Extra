@@ -7,6 +7,46 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.112 - 2026-12-29
+--------------------
+Added
+- Character Management now has separate Full scan and Quick scan actions.
+  Full scan reads every JanitorAI character and updates the synced cache;
+  Quick scan skips characters already synced in previous scans and returns
+  only new ones. The tab shows the synced-cache count and update time.
+- Character rows now show "Definition Hidden" instead of "full details" when
+  JanitorAI hides the character definition, with a ? help control (hover,
+  focus, or tap/click) explaining that prompt fields are empty after import
+  and the user must fill them and add an initial message themselves.
+- Importing a hidden-definition character now repeats that warning in the
+  import row, the import summary/notification, and the card creator notes.
+- SillyTavern now shows sync markers on the character sidebar and on
+  character chat messages: a green check when the character is synced with
+  JaniTavern / JanitorAI and a red cross when it is not. Imported cards embed
+  the JanitorAI character ID for exact matching, with normalized name (and
+  creator when present) as a fallback. The synced index is refreshed from
+  JaniTavern and persisted locally so markers work while it is closed.
+
+Changed
+- Character scan requests now send a scan mode to JaniTavern and show
+  skipped-cache counts, quick-scan empty states, and scan-mode labels.
+- Character Management now reads the full set of chatted characters from
+  JanitorAI's /chats/character-chats endpoint instead of the limited
+  character-chats/mine list.
+- Imported cards now include data.extensions.janitavern with the JanitorAI
+  character ID and creator ID.
+- README documents Full/Quick scan, the persistent cache, Definition Hidden
+  handling, and SillyTavern sync markers.
+
+Fixed
+- Hidden-definition characters are no longer labeled "full details"; partial
+  list-only characters keep "list data only".
+
+Removed
+- Nothing.
+
+--------------------------------------------------------------------------------
+
 0.1.111 - 2026-12-28
 --------------------
 Added

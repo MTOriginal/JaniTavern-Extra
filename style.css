@@ -182,6 +182,7 @@ dialog.jt-extra-modal-overlay::backdrop {
 }
 
 .jt-extra-modal {
+    position: relative;
     box-sizing: border-box;
     width: min(920px, 100%);
     max-height: min(88vh, 840px);
@@ -383,6 +384,13 @@ dialog.jt-extra-modal-overlay::backdrop {
     }
 }
 
+.jt-extra-scan-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
 .jt-extra-scan-summary {
     flex: 1 1 240px;
     min-width: 0;
@@ -419,6 +427,14 @@ dialog.jt-extra-modal-overlay::backdrop {
     font-size: 0.85em;
     opacity: 0.8;
     font-variant-numeric: tabular-nums;
+}
+
+.jt-extra-cache-summary {
+    margin: 0;
+    font-size: 0.8em;
+    opacity: 0.72;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
 }
 
 .jt-extra-scan-details {
@@ -605,6 +621,64 @@ dialog.jt-extra-modal-overlay::backdrop {
     opacity: 0.78;
 }
 
+.jt-extra-definition-hidden {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--SmartThemeEmColor, var(--SmartThemeQuoteColor));
+    font-weight: 700;
+    opacity: 1;
+}
+
+.jt-extra-help-tip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    background-color: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.85em;
+    font-weight: 700;
+    line-height: 1;
+    cursor: help;
+    opacity: 0.9;
+}
+
+.jt-extra-help-tip:hover,
+.jt-extra-help-tip:focus-visible,
+.jt-extra-help-tip.is-open {
+    background-color: var(--black30a);
+    opacity: 1;
+    outline: none;
+}
+
+.jt-extra-help-tip:focus-visible {
+    box-shadow: 0 0 0 2px var(--SmartThemeQuoteColor);
+}
+
+.jt-extra-definition-tooltip {
+    position: absolute;
+    z-index: 40;
+    box-sizing: border-box;
+    max-width: min(320px, calc(100% - 16px));
+    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    background-color: var(--SmartThemeBlurTintColor, var(--SmartThemeBgColor, #1f2430));
+    color: var(--SmartThemeBodyColor);
+    box-shadow: 0 4px 16px var(--SmartThemeShadowColor);
+    font-size: 0.85em;
+    line-height: 1.4;
+    white-space: normal;
+    pointer-events: none;
+}
+
 .jt-extra-character-description {
     margin: 0;
     font-size: 0.9em;
@@ -627,6 +701,67 @@ dialog.jt-extra-modal-overlay::backdrop {
 .jt-extra-character-import-note[data-state="failed"] {
     color: var(--fullred);
     font-weight: 500;
+}
+
+.jt-extra-character-import-warning {
+    color: var(--SmartThemeEmColor, var(--SmartThemeQuoteColor));
+    font-weight: 500;
+}
+
+/* Sync markers in the SillyTavern character sidebar and chat messages. */
+.jt-extra-sync-marker {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 17px;
+    height: 17px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    background-color: var(--SmartThemeBlurTintColor, var(--SmartThemeBgColor, #1f2430));
+    font-size: 9px;
+    line-height: 1;
+    vertical-align: middle;
+    user-select: none;
+    pointer-events: auto;
+}
+
+.jt-extra-sync-marker i {
+    pointer-events: none;
+}
+
+.jt-extra-sync-marker[data-state="synced"] {
+    border-color: rgba(63, 185, 80, 0.75);
+    color: #3fb950;
+}
+
+.jt-extra-sync-marker[data-state="unsynced"] {
+    border-color: rgba(229, 83, 75, 0.7);
+    color: var(--fullred, #e5534b);
+}
+
+#rm_print_characters_block .character_name_block > .jt-extra-sync-marker {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-left: 1px;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+.mesAvatarWrapper.jt-extra-sync-host {
+    position: relative;
+}
+
+.mesAvatarWrapper > .jt-extra-sync-marker--chat {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    z-index: 3;
+    width: 18px;
+    height: 18px;
+    font-size: 10px;
+    box-shadow: 0 1px 4px var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.45));
 }
 
 .jt-extra-modal-footer {
@@ -960,6 +1095,15 @@ dialog.jt-extra-modal-overlay::backdrop {
     .jt-extra-character-select {
         width: 20px;
         height: 20px;
+    }
+
+    .jt-extra-help-tip {
+        width: 24px;
+        height: 24px;
+    }
+
+    .jt-extra-definition-tooltip {
+        max-width: calc(100% - 16px);
     }
 }
 

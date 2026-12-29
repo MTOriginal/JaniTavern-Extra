@@ -43,6 +43,10 @@ const CHAR_SCAN_POLL_INTERVAL_MS = 400;
 const CHAR_SCAN_TIMEOUT_MS = 10 * 60 * 1000;
 const CHARACTER_PORTRAIT_WIDTH = 512;
 const CHARACTER_PORTRAIT_HEIGHT = 768;
+const CHARACTER_CACHE_TIMEOUT_MS = 8000;
+const SYNC_MARKER_SYNCED_TITLE = 'Synced with JaniTavern / JanitorAI';
+const SYNC_MARKER_UNSYNCED_TITLE = 'Not synced with JaniTavern / JanitorAI';
+const DEFINITION_HIDDEN_NOTE = 'JanitorAI hides this character\'s definition, so it cannot be extracted. After import, the prompt fields are empty and there is no initial message; fill the empty fields and add an initial message yourself.';
 
 const state = {
     busy: false,
@@ -69,12 +73,26 @@ const state = {
         progress: null,
         result: null,
         error: '',
+        mode: 'full',
         selected: new Set(),
         importResults: {},
         importing: false,
         importProgress: null,
         importSummary: null,
     },
+    syncCache: {
+        characters: [],
+        byId: new Map(),
+        byName: new Map(),
+        count: 0,
+        updatedAt: null,
+        loading: null,
+    },
+    markerRefreshTimer: null,
+    markerObserver: null,
+    observedContainers: new Set(),
+    markerObserverRetry: null,
+    hiddenHelpTooltip: { pinned: null },
 };
 
 function getStoredSettings() {
@@ -121,6 +139,8 @@ function loadSettings() {
         maxTokens: stored.maxTokens === undefined || stored.maxTokens === null
             ? fallbackMaxTokens
             : clampMaxTokens(stored.maxTokens, fallbackMaxTokens),
+        syncedCharacters: Array.isArray(stored.syncedCharacters) ? stored.syncedCharacters : [],
+        syncedCacheUpdatedAt: typeof stored.syncedCacheUpdatedAt === 'string' ? stored.syncedCacheUpdatedAt : null,
     };
     extension_settings[extensionName] = settings;
     return settings;
@@ -1139,7 +1159,7 @@ function formatImportedFileName(name) {
 function characterScanErrorMessage(response, payload, { polling = false } = {}) {
     const code = payload?.error?.code;
     if (polling && code === 'CHARACTER_SCAN_NOT_FOUND') {
-        return payload?.error?.message || 'That character scan is no longer available. Run Sync characters again.';
+        return payload?.error?.message || 'That character scan is no longer available. Run Full scan or Quick scan again.';
     }
     if (response.status === 404) {
         return 'JaniTavern does not have the character scan endpoint. Restart JaniTavern to load the new version.';
@@ -1153,16 +1173,17 @@ function characterScanErrorMessage(response, payload, { polling = false } = {}) 
 }
 
 async function requestCharacterScan(method, path, label, options = {}) {
+    const { polling = false, body = null, timeoutMs = CHAR_SCAN_REQUEST_TIMEOUT_MS } = options;
     const baseUrl = getJaniTavernBaseUrl();
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), CHAR_SCAN_REQUEST_TIMEOUT_MS);
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
         let response;
         try {
             response = await fetch(`${baseUrl}${path}`, {
                 method,
                 headers: getBridgeHeaders(method === 'POST' ? { 'content-type': 'application/json' } : {}),
-                body: method === 'POST' ? '{}' : undefined,
+                body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
                 signal: controller.signal,
                 cache: 'no-store',
             });
@@ -1180,7 +1201,7 @@ async function requestCharacterScan(method, path, label, options = {}) {
             payload = null;
         }
         if (!response.ok) {
-            throw new Error(characterScanErrorMessage(response, payload, options) || `JaniTavern returned ${response.status} while ${label}.`);
+            throw new Error(characterScanErrorMessage(response, payload, { polling }) || `JaniTavern returned ${response.status} while ${label}.`);
         }
         if (!payload || typeof payload !== 'object') {
             throw new Error(`JaniTavern returned an empty answer while ${label}.`);
@@ -1191,8 +1212,10 @@ async function requestCharacterScan(method, path, label, options = {}) {
     }
 }
 
-function requestCharacterScanStart() {
-    return requestCharacterScan('POST', '/jani/characters/scan', 'starting the character scan');
+function requestCharacterScanStart(mode = 'full') {
+    return requestCharacterScan('POST', '/jani/characters/scan', 'starting the character scan', {
+        body: { mode: mode === 'quick' ? 'quick' : 'full' },
+    });
 }
 
 function requestCharacterScanStatus(jobId) {
@@ -1204,14 +1227,21 @@ function requestCharacterScanStatus(jobId) {
     );
 }
 
-function resetCharacterScanState(status, message) {
+function requestCharacterCache() {
+    return requestCharacterScan('GET', '/jani/characters/cache', 'loading the character sync cache', {
+        timeoutMs: CHARACTER_CACHE_TIMEOUT_MS,
+    });
+}
+
+function resetCharacterScanState(status, message, mode = 'full') {
     state.characterScan = {
         status,
         jobId: null,
         pollToken: state.characterScan.pollToken + 1,
-        progress: { phase: 'starting', found: 0, processed: 0, total: 0, read: 0, failed: 0, current: '', message },
+        progress: { phase: 'starting', found: 0, processed: 0, total: 0, read: 0, failed: 0, skipped: 0, current: '', message },
         result: null,
         error: '',
+        mode: mode === 'quick' ? 'quick' : 'full',
         selected: new Set(),
         importResults: {},
         importing: false,
@@ -1231,7 +1261,8 @@ function applyCharacterScanSnapshot(snapshot) {
         scan.status = 'done';
         scan.result = snapshot.result && typeof snapshot.result === 'object'
             ? snapshot.result
-            : { found: 0, read: 0, failed: 0, characters: [], failures: [], sources: {} };
+            : { found: 0, read: 0, failed: 0, skipped: 0, mode: scan.mode, characters: [], failures: [], sources: {} };
+        if (scan.result.mode === 'quick' || scan.result.mode === 'full') scan.mode = scan.result.mode;
         scan.selected = new Set(
             (Array.isArray(scan.result.characters) ? scan.result.characters : [])
                 .map((character) => character?.id)
@@ -1246,13 +1277,18 @@ function applyCharacterScanSnapshot(snapshot) {
     }
 }
 
-async function handleSyncCharactersClick() {
+async function handleSyncCharactersClick(mode = 'full') {
     const current = state.characterScan;
     if (current.status === 'scanning' || current.importing) return;
-    const token = resetCharacterScanState('scanning', 'Contacting JaniTavern...');
+    const scanMode = mode === 'quick' ? 'quick' : 'full';
+    const token = resetCharacterScanState(
+        'scanning',
+        `Contacting JaniTavern for a ${scanMode === 'quick' ? 'quick' : 'full'} scan...`,
+        scanMode,
+    );
     renderCharacterManager();
     try {
-        const started = await requestCharacterScanStart();
+        const started = await requestCharacterScanStart(scanMode);
         if (token !== state.characterScan.pollToken) return;
         if (!started.jobId) {
             throw new Error('JaniTavern did not return a character scan id.');
@@ -1261,8 +1297,7 @@ async function handleSyncCharactersClick() {
         applyCharacterScanSnapshot(started);
         renderCharacterManager();
         if (state.characterScan.status === 'done') {
-            const result = state.characterScan.result;
-            notify(result.failed > 0 ? 'warning' : 'success', `Scanned JanitorAI characters: found ${result.found}, read ${result.read}, could not read ${result.failed}.`);
+            await finalizeCharacterScan();
             return;
         }
         if (state.characterScan.status === 'error') {
@@ -1280,6 +1315,27 @@ async function handleSyncCharactersClick() {
     }
 }
 
+function notifyScanComplete(result) {
+    if (!result) return;
+    const modeLabel = result.mode === 'quick' ? 'Quick scan' : 'Full scan';
+    const parts = [
+        `found ${Number(result.found) || 0}`,
+        `read ${Number(result.read) || 0}`,
+        `could not read ${Number(result.failed) || 0}`,
+    ];
+    const skipped = Number(result.skipped) || 0;
+    if (skipped > 0) parts.push(`skipped ${skipped} previously synced`);
+    notify(Number(result.failed) > 0 ? 'warning' : 'success', `${modeLabel} complete: ${parts.join(', ')}.`);
+}
+
+async function finalizeCharacterScan() {
+    const result = state.characterScan.result;
+    if (!result) return;
+    await refreshCharacterCacheFromJaniTavern({ fallbackResult: result });
+    if (state.chatManagerOpen) renderCharacterManager();
+    notifyScanComplete(result);
+}
+
 async function pollCharacterScan(token, jobId) {
     const startedAt = Date.now();
     while (true) {
@@ -1294,17 +1350,487 @@ async function pollCharacterScan(token, jobId) {
         applyCharacterScanSnapshot(snapshot);
         renderCharacterManager();
         if (snapshot.status === 'done') {
-            const result = state.characterScan.result;
-            notify(
-                result.failed > 0 ? 'warning' : 'success',
-                `Scanned JanitorAI characters: found ${result.found}, read ${result.read}, could not read ${result.failed}.`,
-            );
+            await finalizeCharacterScan();
             return;
         }
         if (snapshot.status === 'error') {
             throw new Error(state.characterScan.error || 'Character scan failed.');
         }
     }
+}
+
+function normalizeSyncKey(value) {
+    return String(value ?? '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+}
+
+function normalizeSyncedCharacterEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = raw.id === undefined || raw.id === null ? '' : String(raw.id).trim();
+    const name = raw.name === undefined || raw.name === null ? '' : String(raw.name).trim();
+    if (!id && !name) return null;
+    return {
+        id,
+        name,
+        creatorId: raw.creatorId === undefined || raw.creatorId === null ? '' : String(raw.creatorId).trim(),
+        creatorName: raw.creatorName === undefined || raw.creatorName === null ? '' : String(raw.creatorName).trim(),
+    };
+}
+
+function applySyncedCharacters(characters, meta = {}) {
+    const byId = new Map();
+    const byName = new Map();
+    const all = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(characters) ? characters : []) {
+        const entry = normalizeSyncedCharacterEntry(raw);
+        if (!entry) continue;
+        const dedupeKey = entry.id ? `id:${entry.id}` : `name:${normalizeSyncKey(entry.name)}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        const internal = { ...entry };
+        if (entry.id) byId.set(entry.id, internal);
+        const nameKey = normalizeSyncKey(entry.name);
+        if (nameKey) {
+            if (!byName.has(nameKey)) byName.set(nameKey, []);
+            byName.get(nameKey).push(internal);
+        }
+        all.push(internal);
+    }
+    state.syncCache.characters = all;
+    state.syncCache.byId = byId;
+    state.syncCache.byName = byName;
+    const reportedCount = Number(meta.count);
+    state.syncCache.count = Number.isFinite(reportedCount) && reportedCount >= 0 ? reportedCount : all.length;
+    if (meta.updatedAt !== undefined) {
+        state.syncCache.updatedAt = typeof meta.updatedAt === 'string' && meta.updatedAt ? meta.updatedAt : null;
+    }
+    if (meta.persist !== false) {
+        const stored = getStoredSettings();
+        stored.syncedCharacters = all.map(({ id, name, creatorId, creatorName }) => ({ id, name, creatorId, creatorName }));
+        stored.syncedCacheUpdatedAt = state.syncCache.updatedAt;
+        saveSettingsDebounced();
+    }
+    scheduleSyncMarkerRefresh();
+}
+
+function mergeScanResultIntoCache(result) {
+    if (!result || typeof result !== 'object') return;
+    const merged = state.syncCache.characters.map(({ id, name, creatorId, creatorName }) => ({ id, name, creatorId, creatorName }));
+    const byId = new Map();
+    const nameOnly = [];
+    for (const entry of merged) {
+        if (entry.id) byId.set(entry.id, entry);
+        else nameOnly.push(entry);
+    }
+    const incoming = Array.isArray(result.characters) ? result.characters : [];
+    for (const character of incoming) {
+        const entry = normalizeSyncedCharacterEntry(character);
+        if (!entry) continue;
+        if (entry.id) byId.set(entry.id, entry);
+        else nameOnly.push(entry);
+    }
+    const charactersList = [...byId.values(), ...nameOnly];
+    const reportedCount = Number(result.cacheSize);
+    const count = Number.isFinite(reportedCount) && reportedCount >= 0
+        ? reportedCount
+        : Math.max(Number(state.syncCache.count) || 0, charactersList.length);
+    const updatedAt = incoming.length > 0
+        ? (result.generatedAt || new Date().toISOString())
+        : (state.syncCache.updatedAt || result.generatedAt || null);
+    applySyncedCharacters(charactersList, { count, updatedAt, persist: true });
+}
+
+async function refreshCharacterCacheFromJaniTavern({ fallbackResult = null } = {}) {
+    let loaded = false;
+    try {
+        const payload = await requestCharacterCache();
+        if (payload && Array.isArray(payload.characters)) {
+            applySyncedCharacters(payload.characters, {
+                count: payload.count,
+                updatedAt: payload.updatedAt,
+                persist: true,
+            });
+            loaded = true;
+        }
+    } catch {
+        // JaniTavern may be offline or an older version; the persisted local index remains usable.
+    }
+    if (!loaded && fallbackResult) mergeScanResultIntoCache(fallbackResult);
+    if (state.chatManagerOpen) renderCharacterManager();
+    return loaded;
+}
+
+function getEmbeddedJanitorCharacterId(character) {
+    if (!character || typeof character !== 'object') return '';
+    const data = character.data && typeof character.data === 'object' ? character.data : {};
+    const extensionSources = [data.extensions, character.extensions].filter(
+        (value) => value && typeof value === 'object',
+    );
+    for (const extensions of extensionSources) {
+        const block = extensions.janitavern || extensions.JaniTavern || extensions.janitavern_extra;
+        if (block && typeof block === 'object') {
+            const id = block.characterId ?? block.character_id ?? block.id;
+            if (id !== undefined && id !== null && String(id).trim()) return String(id).trim();
+        }
+        const flat = extensions.janitavern_character_id ?? extensions.JaniTavernCharacterId;
+        if (flat !== undefined && flat !== null && String(flat).trim()) return String(flat).trim();
+    }
+    const top = character.janitavern || character.JaniTavern;
+    if (top && typeof top === 'object') {
+        const id = top.characterId ?? top.character_id ?? top.id;
+        if (id !== undefined && id !== null && String(id).trim()) return String(id).trim();
+    }
+    return '';
+}
+
+function isSyncedName(name, creatorName = '') {
+    const nameKey = normalizeSyncKey(name);
+    if (!nameKey) return false;
+    const entries = state.syncCache.byName.get(nameKey);
+    if (!Array.isArray(entries) || entries.length === 0) return false;
+    const creatorKey = normalizeSyncKey(creatorName);
+    if (!creatorKey) return true;
+    return entries.some((entry) => {
+        const entryCreator = normalizeSyncKey(entry.creatorName);
+        return !entryCreator || entryCreator === creatorKey;
+    });
+}
+
+function isCharacterSynced(character) {
+    if (!character || typeof character !== 'object') return false;
+    if (getEmbeddedJanitorCharacterId(character)) return true;
+    const name = character.name || character.data?.name || '';
+    const creator = character.data?.creator || character.creator || '';
+    return isSyncedName(name, creator);
+}
+
+function resolveMessageSyncState(mesEl) {
+    if (!(mesEl instanceof Element)) return null;
+    if (mesEl.getAttribute('is_user') === 'true' || mesEl.getAttribute('is_system') === 'true') return null;
+    if (mesEl.classList.contains('smallSysMes')) return null;
+    const rawId = mesEl.getAttribute('mesid');
+    const mesId = rawId === null || rawId === '' ? NaN : Number(rawId);
+    const message = Number.isFinite(mesId) && Array.isArray(chat) ? chat[mesId] : null;
+    if (message && (message.is_user || message.is_system)) return null;
+    const current = !selected_group && this_chid !== undefined && this_chid !== null && Array.isArray(characters)
+        ? characters[this_chid]
+        : null;
+    const speakerName = String(message?.name || mesEl.getAttribute('ch_name') || '').trim();
+    if (current) {
+        const currentName = normalizeSyncKey(current.name || '');
+        if (!speakerName || !currentName || normalizeSyncKey(speakerName) === currentName) {
+            return isCharacterSynced(current);
+        }
+    }
+    let speakerCharacter = null;
+    const avatar = String(message?.force_avatar || message?.avatar || '').trim();
+    if (Array.isArray(characters)) {
+        if (avatar) {
+            speakerCharacter = characters.find(
+                (character) => character && String(character.avatar || '') === avatar,
+            ) || null;
+        }
+        if (!speakerCharacter && speakerName) {
+            const speakerKey = normalizeSyncKey(speakerName);
+            speakerCharacter = characters.find(
+                (character) => character && normalizeSyncKey(character.name) === speakerKey,
+            ) || null;
+        }
+    }
+    if (speakerCharacter) return isCharacterSynced(speakerCharacter);
+    if (speakerName) return isSyncedName(speakerName);
+    return current ? isCharacterSynced(current) : false;
+}
+
+function findDirectSyncMarker(container) {
+    if (!(container instanceof Element)) return null;
+    for (const child of container.children) {
+        if (child.classList && child.classList.contains('jt-extra-sync-marker')) return child;
+    }
+    return null;
+}
+
+function updateSyncMarkerElement(container, { synced, chat = false } = {}) {
+    if (!(container instanceof Element)) return null;
+    let marker = findDirectSyncMarker(container);
+    if (!marker) {
+        marker = document.createElement('span');
+        marker.className = `jt-extra-sync-marker ${chat ? 'jt-extra-sync-marker--chat' : 'jt-extra-sync-marker--sidebar'}`;
+        marker.setAttribute('role', 'img');
+        marker.dataset.jtExtraSyncMarker = '1';
+        const icon = document.createElement('i');
+        icon.setAttribute('aria-hidden', 'true');
+        marker.append(icon);
+    }
+    const stateValue = synced ? 'synced' : 'unsynced';
+    const title = synced ? SYNC_MARKER_SYNCED_TITLE : SYNC_MARKER_UNSYNCED_TITLE;
+    const iconClass = synced ? 'fa-solid fa-check' : 'fa-solid fa-xmark';
+    if (marker.dataset.state !== stateValue) marker.dataset.state = stateValue;
+    if (marker.getAttribute('title') !== title) marker.setAttribute('title', title);
+    if (marker.getAttribute('aria-label') !== title) marker.setAttribute('aria-label', title);
+    let icon = marker.querySelector('i');
+    if (!icon) {
+        icon = document.createElement('i');
+        icon.setAttribute('aria-hidden', 'true');
+        marker.append(icon);
+    }
+    if (!icon.classList.contains('fa-solid')) icon.classList.add('fa-solid');
+    if (!icon.classList.contains(synced ? 'fa-check' : 'fa-xmark')) {
+        icon.classList.remove('fa-check', 'fa-xmark');
+        icon.classList.add(synced ? 'fa-check' : 'fa-xmark');
+    }
+    return marker;
+}
+
+function refreshSyncMarkers() {
+    state.markerRefreshTimer = null;
+    const sidebarRows = document.querySelectorAll('#rm_print_characters_block .character_select[data-chid]');
+    for (const row of sidebarRows) {
+        if (!(row instanceof HTMLElement)) continue;
+        if (row.classList.contains('group_select') || row.classList.contains('bogus_folder_select')) continue;
+        const chid = Number(row.getAttribute('data-chid'));
+        const character = Number.isInteger(chid) && chid >= 0 && Array.isArray(characters) ? characters[chid] : null;
+        const block = row.querySelector('.character_name_block') || row.querySelector('.character_select_container');
+        if (!block) continue;
+        if (!character) {
+            findDirectSyncMarker(block)?.remove();
+            row.removeAttribute('data-jt-extra-sync');
+            continue;
+        }
+        const synced = isCharacterSynced(character);
+        row.dataset.jtExtraSync = synced ? 'synced' : 'unsynced';
+        const nameEl = block.querySelector('.ch_name');
+        const marker = updateSyncMarkerElement(block, { synced, chat: false });
+        if (!marker) continue;
+        if (nameEl && nameEl.parentElement === block) {
+            if (marker.previousElementSibling !== nameEl) nameEl.after(marker);
+        } else if (marker.parentElement !== block) {
+            block.append(marker);
+        }
+    }
+
+    const messageRows = document.querySelectorAll('#chat .mes');
+    for (const mes of messageRows) {
+        if (!(mes instanceof HTMLElement)) continue;
+        const wrapper = mes.querySelector('.mesAvatarWrapper');
+        if (!wrapper) continue;
+        const synced = resolveMessageSyncState(mes);
+        const existing = findDirectSyncMarker(wrapper);
+        if (synced === null) {
+            existing?.remove();
+            wrapper.classList.remove('jt-extra-sync-host');
+            continue;
+        }
+        wrapper.classList.add('jt-extra-sync-host');
+        const marker = updateSyncMarkerElement(wrapper, { synced, chat: true });
+        if (marker && marker.parentElement !== wrapper) wrapper.append(marker);
+    }
+}
+
+function scheduleSyncMarkerRefresh() {
+    if (state.markerRefreshTimer) return;
+    state.markerRefreshTimer = window.setTimeout(() => {
+        try {
+            refreshSyncMarkers();
+        } catch (error) {
+            state.markerRefreshTimer = null;
+            console.warn(`[${extensionName}] Could not refresh sync markers:`, error);
+        }
+    }, 60);
+}
+
+function startSyncMarkerObserver() {
+    if (state.markerObserver || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver((mutations) => {
+        let relevant = false;
+        for (const mutation of mutations) {
+            if (mutation.type !== 'childList') continue;
+            if (mutation.addedNodes.length === 0 && mutation.removedNodes.length === 0) continue;
+            const target = mutation.target;
+            if (target instanceof Element && target.closest('.mes_text')) continue;
+            relevant = true;
+            break;
+        }
+        if (relevant) scheduleSyncMarkerRefresh();
+    });
+    state.markerObserver = observer;
+    const attach = () => {
+        for (const selector of ['#rm_print_characters_block', '#chat']) {
+            const container = document.querySelector(selector);
+            if (!container || state.observedContainers.has(container)) continue;
+            observer.observe(container, { childList: true, subtree: true });
+            state.observedContainers.add(container);
+        }
+        return Boolean(document.querySelector('#rm_print_characters_block')) && Boolean(document.querySelector('#chat'));
+    };
+    if (!attach() && !state.markerObserverRetry) {
+        state.markerObserverRetry = window.setInterval(() => {
+            if (!attach()) return;
+            window.clearInterval(state.markerObserverRetry);
+            state.markerObserverRetry = null;
+            scheduleSyncMarkerRefresh();
+        }, 1500);
+    }
+    scheduleSyncMarkerRefresh();
+}
+
+function bindSyncMarkerEvents() {
+    const events = [
+        event_types.CHARACTER_PAGE_LOADED,
+        event_types.CHARACTER_MESSAGE_RENDERED,
+        event_types.USER_MESSAGE_RENDERED,
+        event_types.MESSAGE_EDITED,
+        event_types.MESSAGE_UPDATED,
+        event_types.MESSAGE_SWIPED,
+        event_types.MESSAGE_SENT,
+        event_types.MESSAGE_RECEIVED,
+        event_types.MESSAGE_DELETED,
+        event_types.MESSAGE_SWIPE_DELETED,
+        event_types.CHAT_CHANGED,
+        event_types.CHAT_LOADED,
+        event_types.GENERATION_ENDED,
+        event_types.CHARACTER_EDITED,
+        event_types.CHARACTER_DELETED,
+        event_types.CHARACTER_DUPLICATED,
+        event_types.CHARACTER_RENAMED,
+        event_types.CHARACTER_FIRST_MESSAGE_SELECTED,
+    ];
+    for (const name of events) {
+        if (!name) continue;
+        eventSource.on(name, () => scheduleSyncMarkerRefresh());
+    }
+}
+
+function formatCacheTimestamp(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+        return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    } catch {
+        return date.toLocaleString();
+    }
+}
+
+function formatScanCounts(data, mode = 'full') {
+    const parts = [
+        `Found ${Number(data?.found) || 0}`,
+        `Read ${Number(data?.read) || 0}`,
+        `Could not read ${Number(data?.failed) || 0}`,
+    ];
+    const skipped = Number(data?.skipped) || 0;
+    if (mode === 'quick' || skipped > 0) parts.push(`Skipped ${skipped}`);
+    return parts.join(' · ');
+}
+
+function getDefinitionTooltip() {
+    const modal = document.getElementById('jt_extra_manager');
+    if (!modal) return null;
+    let tooltip = document.getElementById('jt_extra_definition_tooltip');
+    if (!tooltip) {
+        tooltip = document.createElement('div');
+        tooltip.id = 'jt_extra_definition_tooltip';
+        tooltip.className = 'jt-extra-definition-tooltip jt-extra-hidden';
+        tooltip.setAttribute('role', 'tooltip');
+        modal.append(tooltip);
+    }
+    return tooltip;
+}
+
+function hideDefinitionTooltip() {
+    const tooltip = document.getElementById('jt_extra_definition_tooltip');
+    if (tooltip) tooltip.classList.add('jt-extra-hidden');
+    for (const button of document.querySelectorAll('.jt-extra-help-tip.is-open')) {
+        button.classList.remove('is-open');
+    }
+    if (state.hiddenHelpTooltip) state.hiddenHelpTooltip.pinned = null;
+}
+
+function showDefinitionTooltip(button) {
+    if (!(button instanceof HTMLElement)) return;
+    const modal = document.getElementById('jt_extra_manager');
+    const tooltip = getDefinitionTooltip();
+    if (!modal || !tooltip) return;
+    for (const other of document.querySelectorAll('.jt-extra-help-tip.is-open')) {
+        if (other !== button) other.classList.remove('is-open');
+    }
+    button.classList.add('is-open');
+    tooltip.textContent = button.dataset.tooltip || DEFINITION_HIDDEN_NOTE;
+    tooltip.classList.remove('jt-extra-hidden');
+    const modalRect = modal.getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    const tipRect = tooltip.getBoundingClientRect();
+    const padding = 8;
+    const maxLeft = Math.max(padding, modalRect.width - tipRect.width - padding);
+    const left = Math.min(maxLeft, Math.max(padding, rect.left - modalRect.left + rect.width / 2 - tipRect.width / 2));
+    let top = rect.bottom - modalRect.top + padding;
+    if (top + tipRect.height > modalRect.height - padding) {
+        top = Math.max(padding, rect.top - modalRect.top - tipRect.height - padding);
+    }
+    tooltip.style.left = `${Math.round(left)}px`;
+    tooltip.style.top = `${Math.round(top)}px`;
+}
+
+function bindDefinitionTooltipEvents() {
+    const overlay = document.getElementById('jt_extra_manager_overlay');
+    if (!overlay || overlay.dataset.jtExtraTooltipBound === 'true') return;
+    overlay.dataset.jtExtraTooltipBound = 'true';
+    const findTip = (target) => (target instanceof Element ? target.closest('.jt-extra-help-tip') : null);
+    overlay.addEventListener('mouseover', (event) => {
+        const tip = findTip(event.target);
+        if (tip && state.hiddenHelpTooltip.pinned !== tip) showDefinitionTooltip(tip);
+    });
+    overlay.addEventListener('mouseout', (event) => {
+        const tip = findTip(event.target);
+        if (!tip) return;
+        if (event.relatedTarget instanceof Node && tip.contains(event.relatedTarget)) return;
+        if (state.hiddenHelpTooltip.pinned !== tip) {
+            const tooltip = document.getElementById('jt_extra_definition_tooltip');
+            if (tooltip) tooltip.classList.add('jt-extra-hidden');
+            tip.classList.remove('is-open');
+        }
+    });
+    overlay.addEventListener('focusin', (event) => {
+        const tip = findTip(event.target);
+        if (tip && state.hiddenHelpTooltip.pinned !== tip) showDefinitionTooltip(tip);
+    });
+    overlay.addEventListener('focusout', (event) => {
+        const tip = findTip(event.target);
+        if (tip && state.hiddenHelpTooltip.pinned !== tip) {
+            const tooltip = document.getElementById('jt_extra_definition_tooltip');
+            if (tooltip) tooltip.classList.add('jt-extra-hidden');
+            tip.classList.remove('is-open');
+        }
+    });
+    overlay.addEventListener('click', (event) => {
+        const tip = findTip(event.target);
+        if (!tip) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (state.hiddenHelpTooltip.pinned === tip) {
+            hideDefinitionTooltip();
+        } else {
+            state.hiddenHelpTooltip.pinned = tip;
+            showDefinitionTooltip(tip);
+        }
+    });
+    document.addEventListener('pointerdown', (event) => {
+        const pinned = state.hiddenHelpTooltip.pinned;
+        if (!pinned) return;
+        if (event.target instanceof Element && event.target.closest('.jt-extra-help-tip') === pinned) return;
+        hideDefinitionTooltip();
+    }, true);
+    overlay.addEventListener('scroll', () => {
+        const pinned = state.hiddenHelpTooltip.pinned;
+        if (!pinned) return;
+        if (pinned instanceof HTMLElement && document.contains(pinned)) showDefinitionTooltip(pinned);
+        else hideDefinitionTooltip();
+    }, true);
 }
 
 function ensureCharacterManagerModal() {
@@ -1332,13 +1858,20 @@ function ensureCharacterManagerModal() {
             <div class="jt-extra-modal-body">
                 <section id="jt_extra_panel_characters" class="jt-extra-panel" role="tabpanel" aria-labelledby="jt_extra_tab_characters">
                     <div class="jt-extra-panel-toolbar">
-                        <button type="button" id="jt_extra_sync_characters" class="menu_button jt-extra-primary-button">
-                            <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
-                            <span id="jt_extra_sync_label">Sync characters</span>
-                        </button>
+                        <div class="jt-extra-scan-actions" role="group" aria-label="Character scan mode">
+                            <button type="button" id="jt_extra_sync_characters" class="menu_button jt-extra-primary-button" title="Full scan: re-read every JanitorAI character, including characters already synced in previous scans.">
+                                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                                <span id="jt_extra_sync_label">Full scan</span>
+                            </button>
+                            <button type="button" id="jt_extra_quick_scan" class="menu_button jt-extra-primary-button" title="Quick scan: skip characters already synced in previous scans and read only new ones.">
+                                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                                <span id="jt_extra_quick_scan_label">Quick scan</span>
+                            </button>
+                        </div>
                         <div class="jt-extra-scan-summary">
                             <p id="jt_extra_scan_status" class="jt-extra-panel-status" role="status" aria-live="polite"></p>
                             <p id="jt_extra_scan_counts" class="jt-extra-scan-counts"></p>
+                            <p id="jt_extra_cache_summary" class="jt-extra-cache-summary"></p>
                         </div>
                     </div>
                     <div id="jt_extra_scan_details" class="jt-extra-scan-details jt-extra-hidden"></div>
@@ -1391,8 +1924,10 @@ function bindCharacterManagerEvents() {
         setCharacterManagerTab(next);
         document.getElementById(next === 'characters' ? 'jt_extra_tab_characters' : 'jt_extra_tab_chats')?.focus();
     });
-    document.getElementById('jt_extra_sync_characters')?.addEventListener('click', handleSyncCharactersClick);
+    document.getElementById('jt_extra_sync_characters')?.addEventListener('click', () => handleSyncCharactersClick('full'));
+    document.getElementById('jt_extra_quick_scan')?.addEventListener('click', () => handleSyncCharactersClick('quick'));
     document.getElementById('jt_extra_import_characters')?.addEventListener('click', handleImportCharactersClick);
+    bindDefinitionTooltipEvents();
     document.getElementById('jt_extra_select_all_characters')?.addEventListener('change', (event) => {
         const scan = state.characterScan;
         const characters = Array.isArray(scan.result?.characters) ? scan.result.characters : [];
@@ -1459,6 +1994,7 @@ function openCharacterManager(tab = 'characters') {
 function closeCharacterManager() {
     const overlay = document.getElementById('jt_extra_manager_overlay');
     if (!overlay || !state.chatManagerOpen) return;
+    hideDefinitionTooltip();
     state.chatManagerOpen = false;
     if (typeof overlay.close === 'function' && overlay.open) {
         overlay.close();
@@ -1564,11 +2100,31 @@ function buildCharacterRow(character, scan) {
     }
     main.append(heading);
 
-    const metaParts = [];
-    if (character.creatorName) metaParts.push(`by ${character.creatorName}`);
-    if (character.description) metaParts.push(`${character.description.length.toLocaleString()} chars`);
-    metaParts.push(character.status === 'partial' ? 'list data only' : 'full details');
-    main.append(createElement('div', 'jt-extra-character-meta', metaParts.join(' · ')));
+    const meta = createElement('div', 'jt-extra-character-meta');
+    const appendMeta = (part) => {
+        if (meta.childNodes.length > 0) meta.append(document.createTextNode(' · '));
+        meta.append(part instanceof Node ? part : document.createTextNode(String(part)));
+    };
+    if (character.creatorName) appendMeta(`by ${character.creatorName}`);
+    if (character.description) appendMeta(`${character.description.length.toLocaleString()} chars`);
+    if (character.status === 'partial') {
+        appendMeta('list data only');
+    } else if (character.definitionHidden === true) {
+        const hiddenWrap = createElement('span', 'jt-extra-definition-hidden');
+        hiddenWrap.append(document.createTextNode('Definition Hidden'));
+        const help = document.createElement('button');
+        help.type = 'button';
+        help.className = 'jt-extra-help-tip';
+        help.textContent = '?';
+        help.dataset.tooltip = DEFINITION_HIDDEN_NOTE;
+        help.setAttribute('aria-label', `About Definition Hidden: ${DEFINITION_HIDDEN_NOTE}`);
+        help.setAttribute('aria-haspopup', 'true');
+        hiddenWrap.append(help);
+        appendMeta(hiddenWrap);
+    } else {
+        appendMeta('full details');
+    }
+    main.append(meta);
     main.append(createElement(
         'p',
         'jt-extra-character-description',
@@ -1583,6 +2139,11 @@ function buildCharacterRow(character, scan) {
                 : `Import failed: ${imported.error || 'unknown error'}`,
         );
         note.dataset.state = imported.status;
+        if (imported.status === 'imported' && imported.hidden) {
+            const warning = createElement('span', 'jt-extra-character-import-warning', ' Hidden definition: fill the empty prompt fields and add an initial message yourself.');
+            warning.dataset.hidden = 'true';
+            note.append(warning);
+        }
         main.append(note);
     }
 
@@ -1641,13 +2202,17 @@ function renderCharacterScanIssues(result) {
 function describeImportSummary(summary) {
     const imported = Array.isArray(summary?.imported) ? summary.imported : [];
     const failed = Array.isArray(summary?.failed) ? summary.failed : [];
+    const hiddenImported = imported.filter((item) => item?.hidden === true).length;
+    const hiddenNote = hiddenImported > 0
+        ? ` ${hiddenImported} had a hidden definition: fill the empty prompt fields and add an initial message yourself.`
+        : '';
     if (failed.length === 0) {
-        return `Imported ${imported.length} character${imported.length === 1 ? '' : 's'} into SillyTavern.`;
+        return `Imported ${imported.length} character${imported.length === 1 ? '' : 's'} into SillyTavern.${hiddenNote}`;
     }
     if (imported.length === 0) {
         return `Could not import ${failed.length} character${failed.length === 1 ? '' : 's'}: ${failed[0]?.name || 'character'} - ${failed[0]?.error || 'unknown error'}`;
     }
-    return `Imported ${imported.length}, failed ${failed.length}: ${failed[0]?.name || 'character'} - ${failed[0]?.error || 'unknown error'}`;
+    return `Imported ${imported.length}, failed ${failed.length}: ${failed[0]?.name || 'character'} - ${failed[0]?.error || 'unknown error'}.${hiddenNote}`;
 }
 
 function updateCharacterSelectionUi(scan) {
@@ -1681,47 +2246,78 @@ function renderCharacterPanel() {
     const scan = state.characterScan;
     const syncButton = document.getElementById('jt_extra_sync_characters');
     const syncLabel = document.getElementById('jt_extra_sync_label');
+    const quickButton = document.getElementById('jt_extra_quick_scan');
+    const quickLabel = document.getElementById('jt_extra_quick_scan_label');
     const statusEl = document.getElementById('jt_extra_scan_status');
     const countsEl = document.getElementById('jt_extra_scan_counts');
+    const cacheSummaryEl = document.getElementById('jt_extra_cache_summary');
     const toolbar = document.getElementById('jt_extra_results_toolbar');
     const list = document.getElementById('jt_extra_characters_list');
     const importStatus = document.getElementById('jt_extra_import_status');
     if (!statusEl || !list) return;
 
+    if (state.hiddenHelpTooltip.pinned && !document.contains(state.hiddenHelpTooltip.pinned)) {
+        hideDefinitionTooltip();
+    }
+
     const scanning = scan.status === 'scanning';
     const result = scan.result;
     const progress = scan.progress;
     const characters = Array.isArray(result?.characters) ? result.characters : [];
+    const scanMode = result?.mode === 'quick' || result?.mode === 'full' ? result.mode : (scan.mode === 'quick' ? 'quick' : 'full');
+    const busy = scanning || scan.importing;
 
-    if (syncButton) {
-        syncButton.disabled = scanning || scan.importing;
-        syncButton.classList.toggle('is-busy', scanning);
-        syncButton.setAttribute('aria-busy', String(scanning));
+    for (const button of [syncButton, quickButton]) {
+        if (!button) continue;
+        button.disabled = busy;
+        button.setAttribute('aria-busy', String(scanning));
+        button.classList.remove('is-busy');
     }
-    if (syncLabel) syncLabel.textContent = scanning ? 'Syncing...' : 'Sync characters';
+    if (syncButton) syncButton.classList.toggle('is-busy', scanning && scanMode !== 'quick');
+    if (quickButton) quickButton.classList.toggle('is-busy', scanning && scanMode === 'quick');
+    if (syncLabel) syncLabel.textContent = scanning && scanMode !== 'quick' ? 'Scanning...' : 'Full scan';
+    if (quickLabel) quickLabel.textContent = scanning && scanMode === 'quick' ? 'Scanning...' : 'Quick scan';
 
     let statusTone = '';
     let statusText = '';
     let countsText = '';
     if (scanning) {
         statusTone = 'loading';
-        statusText = progress?.message || 'Starting character scan...';
-        countsText = `Found ${Number(progress?.found) || 0} · Read ${Number(progress?.read) || 0} · Could not read ${Number(progress?.failed) || 0}`;
+        statusText = progress?.message || `Starting ${scanMode === 'quick' ? 'quick' : 'full'} character scan...`;
+        countsText = formatScanCounts(progress, scanMode);
     } else if (scan.status === 'error') {
         statusTone = 'error';
         statusText = scan.error || 'Character scan failed.';
     } else if (scan.status === 'done' && result) {
-        statusTone = result.failed > 0 ? 'warning' : 'ok';
-        statusText = result.found === 0
-            ? 'Scan complete. No characters were found.'
-            : `Scan complete. Found ${result.found} character${result.found === 1 ? '' : 's'}: ${result.read} read, ${result.failed} could not be read.`;
-        countsText = `Found ${result.found} · Read ${result.read} · Could not read ${result.failed}`;
+        const failedCount = Number(result.failed) || 0;
+        const foundCount = Number(result.found) || 0;
+        const skippedCount = Number(result.skipped) || 0;
+        statusTone = failedCount > 0 ? 'warning' : 'ok';
+        if (foundCount === 0 && skippedCount > 0) {
+            statusText = `Scan complete. Skipped ${skippedCount} previously synced character${skippedCount === 1 ? '' : 's'}. Use Full scan to rescan them.`;
+        } else if (foundCount === 0) {
+            statusText = 'Scan complete. No characters were found.';
+        } else {
+            statusText = `Scan complete. Found ${foundCount} character${foundCount === 1 ? '' : 's'}: ${Number(result.read) || 0} read, ${failedCount} could not be read.`;
+            if (skippedCount > 0) statusText += ` Skipped ${skippedCount} previously synced.`;
+        }
+        countsText = formatScanCounts(result, scanMode);
     } else {
-        statusText = 'Sync characters scans your JanitorAI characters (public and private), favorites, and characters from your chats.';
+        statusText = 'Full scan reads your JanitorAI characters (public and private), favorites, and characters from your chats. Quick scan skips characters already synced in previous scans.';
     }
     statusEl.textContent = statusText;
     statusEl.dataset.state = statusTone;
     if (countsEl) countsEl.textContent = countsText;
+    if (cacheSummaryEl) {
+        const cache = state.syncCache;
+        const cacheCount = Number.isFinite(Number(cache.count)) ? Number(cache.count) : cache.characters.length;
+        if (cacheCount > 0) {
+            const updated = formatCacheTimestamp(cache.updatedAt);
+            cacheSummaryEl.textContent = `Synced cache: ${cacheCount} character${cacheCount === 1 ? '' : 's'}${updated ? ` · Updated ${updated}` : ''}`;
+        } else {
+            cacheSummaryEl.textContent = 'Synced cache: empty · Quick scan reads only characters not synced before';
+        }
+    }
 
     renderCharacterScanIssues(result);
 
@@ -1731,11 +2327,17 @@ function renderCharacterPanel() {
     if (characters.length > 0) {
         for (const character of characters) list.append(buildCharacterRow(character, scan));
     } else {
+        const skippedCount = Number(result?.skipped) || 0;
+        const foundCount = Number(result?.found) || 0;
         const emptyText = scanning
-            ? 'Scanning JanitorAI for your characters...'
+            ? `Scanning JanitorAI for your characters${scanMode === 'quick' ? ' (quick scan)' : ''}...`
             : scan.status === 'done'
-                ? 'No importable characters were found.'
-                : 'Run Sync characters to load your JanitorAI characters here.';
+                ? skippedCount > 0 && foundCount === 0
+                    ? 'All discovered characters were already synced and skipped. Use Full scan to rescan them.'
+                    : skippedCount > 0
+                        ? 'No importable characters were found. Characters that could not be read are listed above.'
+                        : 'No importable characters were found.'
+                : 'Run Full scan or Quick scan to load your JanitorAI characters here.';
         list.append(createElement('p', 'jt-extra-list-empty', emptyText));
     }
     list.scrollTop = previousScrollTop;
@@ -1748,9 +2350,11 @@ function renderCharacterPanel() {
             importStatus.dataset.state = 'loading';
         } else if (scan.importSummary) {
             importStatus.textContent = describeImportSummary(scan.importSummary);
+            const hiddenImported = Array.isArray(scan.importSummary.imported)
+                && scan.importSummary.imported.some((item) => item?.hidden === true);
             importStatus.dataset.state = scan.importSummary.failed.length > 0
                 ? (scan.importSummary.imported.length > 0 ? 'warning' : 'error')
-                : 'ok';
+                : (hiddenImported ? 'warning' : 'ok');
         } else {
             importStatus.textContent = '';
             importStatus.dataset.state = '';
@@ -1786,8 +2390,9 @@ async function handleImportCharactersClick() {
         renderCharacterManager();
         try {
             const fileName = await importCharacterIntoSillyTavern(character);
-            summary.imported.push({ id: character.id, name, fileName });
-            scan.importResults[character.id] = { status: 'imported', fileName };
+            const hidden = character.definitionHidden === true;
+            summary.imported.push({ id: character.id, name, fileName, hidden });
+            scan.importResults[character.id] = { status: 'imported', fileName, hidden };
             scan.selected.delete(character.id);
         } catch (error) {
             const message = formatError(error);
@@ -1807,23 +2412,34 @@ async function handleImportCharactersClick() {
         }
     }
     renderCharacterManager();
+    const hiddenImported = summary.imported.filter((item) => item.hidden === true).length;
+    const hiddenImportNote = hiddenImported > 0
+        ? ` ${hiddenImported} had a hidden definition: fill the empty prompt fields and add an initial message yourself.`
+        : '';
     if (summary.failed.length === 0) {
-        notify('success', `Imported ${summary.imported.length} character${summary.imported.length === 1 ? '' : 's'} into SillyTavern.`);
+        notify(
+            hiddenImported > 0 ? 'warning' : 'success',
+            `Imported ${summary.imported.length} character${summary.imported.length === 1 ? '' : 's'} into SillyTavern.${hiddenImportNote}`,
+        );
     } else if (summary.imported.length === 0) {
         notify('error', `Could not import ${summary.failed.length} character${summary.failed.length === 1 ? '' : 's'}: ${summary.failed[0].error}`);
     } else {
-        notify('warning', `Imported ${summary.imported.length} character${summary.imported.length === 1 ? '' : 's'}; ${summary.failed.length} failed.`);
+        notify(
+            'warning',
+            `Imported ${summary.imported.length} character${summary.imported.length === 1 ? '' : 's'}; ${summary.failed.length} failed.${hiddenImportNote}`,
+        );
     }
 }
 
 function buildSillyTavernCard(character) {
     const name = String(character?.name || 'Unnamed character').trim() || 'Unnamed character';
+    const hiddenDefinition = character?.definitionHidden === true;
     const bio = String(character?.description || '').trim();
-    const description = String(character?.personality || '').trim();
+    const description = hiddenDefinition ? '' : String(character?.personality || '').trim();
     const personality = '';
-    const scenario = String(character?.scenario || '').trim();
-    const firstMessage = String(character?.firstMessage || '').trim();
-    const exampleDialogs = String(character?.exampleDialogs || '').trim();
+    const scenario = hiddenDefinition ? '' : String(character?.scenario || '').trim();
+    const firstMessage = hiddenDefinition ? '' : String(character?.firstMessage || '').trim();
+    const exampleDialogs = hiddenDefinition ? '' : String(character?.exampleDialogs || '').trim();
     const creator = String(character?.creatorName || '').trim();
     const tags = Array.isArray(character?.tags)
         ? character.tags
@@ -1831,17 +2447,37 @@ function buildSillyTavernCard(character) {
             .map((tag) => String(tag).trim())
             .filter(Boolean)
         : [];
-    const alternateGreetings = Array.isArray(character?.alternateGreetings)
+    const alternateGreetings = !hiddenDefinition && Array.isArray(character?.alternateGreetings)
         ? character.alternateGreetings.map((item) => String(item || '').trim()).filter(Boolean)
         : [];
     const notes = [];
     if (bio) notes.push(bio);
     notes.push('Imported from JanitorAI with JaniTavern Extra.');
     if (creator) notes.push(`Creator: ${creator}`);
-    if (!character?.owned) {
+    if (hiddenDefinition) {
+        notes.push('JanitorAI hides this character\'s definition, so the prompt fields and initial message could not be extracted. They are empty in this card; fill the empty fields and add an initial message yourself.');
+    } else if (!character?.owned) {
         notes.push('Some JanitorAI prompt fields may be hidden for characters you do not own; only the readable fields were imported.');
     }
     const creatorNotes = notes.join('\n\n');
+    const janitorCharacterId = character?.id === undefined || character?.id === null
+        ? ''
+        : String(character.id).trim();
+    const janitorCreatorId = character?.creatorId === undefined || character?.creatorId === null
+        ? ''
+        : String(character.creatorId).trim();
+    const extensions = {
+        talkativeness: 0.5,
+        fav: false,
+        world: '',
+        depth_prompt: { prompt: '', depth: 4, role: 'system' },
+    };
+    if (janitorCharacterId) {
+        extensions.janitavern = {
+            characterId: janitorCharacterId,
+            ...(janitorCreatorId ? { creatorId: janitorCreatorId } : {}),
+        };
+    }
     return {
         spec: 'chara_card_v2',
         spec_version: '2.0',
@@ -1872,12 +2508,7 @@ function buildSillyTavernCard(character) {
             tags,
             creator,
             character_version: '',
-            extensions: {
-                talkativeness: 0.5,
-                fav: false,
-                world: '',
-                depth_prompt: { prompt: '', depth: 4, role: 'system' },
-            },
+            extensions,
         },
     };
 }
@@ -3100,6 +3731,13 @@ function bindSillyTavernSettingEvents() {
 
 jQuery(async () => {
     loadSettings();
+    const storedSettings = getStoredSettings();
+    applySyncedCharacters(storedSettings.syncedCharacters, {
+        updatedAt: storedSettings.syncedCacheUpdatedAt,
+        persist: false,
+    });
+    startSyncMarkerObserver();
+    bindSyncMarkerEvents();
     try {
         await ensureSettingsPanel();
     } catch (error) {
@@ -3113,4 +3751,5 @@ jQuery(async () => {
     updateButtonVisibility();
     syncToJaniTavern();
     loadAppSettings();
+    refreshCharacterCacheFromJaniTavern();
 });
