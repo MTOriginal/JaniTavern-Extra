@@ -46,7 +46,51 @@ const CHARACTER_PORTRAIT_HEIGHT = 768;
 const CHARACTER_CACHE_TIMEOUT_MS = 8000;
 const SYNC_MARKER_SYNCED_TITLE = 'Synced with JaniTavern / JanitorAI';
 const SYNC_MARKER_UNSYNCED_TITLE = 'Not synced with JaniTavern / JanitorAI';
+const CHAT_SYNC_MARKER_SYNCED_TITLE = 'Message synced with JanitorAI';
+const CHAT_SYNC_MARKER_FAILED_TITLE = 'Message sync failed';
+const CHAT_SYNC_REQUEST_TIMEOUT_MS = 45000;
 const DEFINITION_HIDDEN_NOTE = 'JanitorAI hides this character\'s definition, so it cannot be extracted. After import, the prompt fields are empty and there is no initial message; fill the empty fields and add an initial message yourself.';
+const CHARACTER_FILTER_GROUPS = [
+    {
+        key: 'rating',
+        label: 'Rating',
+        options: [
+            { value: 'sfw', label: 'SFW' },
+            { value: 'nsfw', label: 'NSFW' },
+        ],
+    },
+    {
+        key: 'visibility',
+        label: 'Visibility',
+        options: [
+            { value: 'public', label: 'Public' },
+            { value: 'private', label: 'Private' },
+        ],
+    },
+    {
+        key: 'ownership',
+        label: 'Owned',
+        options: [
+            { value: 'owned', label: 'Owned' },
+            { value: 'not-owned', label: 'Not owned' },
+        ],
+    },
+    {
+        key: 'favorite',
+        label: 'Favorites',
+        options: [
+            { value: 'favorites', label: 'Favorites' },
+            { value: 'non-favorites', label: 'Non-favorites' },
+        ],
+    },
+];
+const CHARACTER_FILTER_DEFAULTS = {
+    query: '',
+    rating: '',
+    visibility: '',
+    ownership: '',
+    favorite: '',
+};
 
 const state = {
     busy: false,
@@ -66,6 +110,7 @@ const state = {
     chatManagerOpen: false,
     chatManagerTab: 'characters',
     managerReturnFocus: null,
+    characterFilters: { ...CHARACTER_FILTER_DEFAULTS },
     characterScan: {
         status: 'idle',
         jobId: null,
@@ -93,6 +138,14 @@ const state = {
     observedContainers: new Set(),
     markerObserverRetry: null,
     hiddenHelpTooltip: { pinned: null },
+    chatSync: {
+        records: {},
+        busy: false,
+        mode: null,
+        statusText: '',
+        statusTone: '',
+        details: '',
+    },
 };
 
 function getStoredSettings() {
@@ -124,6 +177,7 @@ function loadSettings() {
     const stored = getStoredSettings();
     const fallbackTemperature = clampTemperature(oai_settings?.temp_openai, 1);
     const fallbackMaxTokens = clampMaxTokens(oai_settings?.openai_max_tokens, 2048);
+    const chatSync = normalizeChatSyncRecords(stored.chatSync);
     const settings = {
         showOpenNewChat: stored.showOpenNewChat !== false,
         showImportCurrentChat: stored.showImportCurrentChat !== false,
@@ -141,8 +195,10 @@ function loadSettings() {
             : clampMaxTokens(stored.maxTokens, fallbackMaxTokens),
         syncedCharacters: Array.isArray(stored.syncedCharacters) ? stored.syncedCharacters : [],
         syncedCacheUpdatedAt: typeof stored.syncedCacheUpdatedAt === 'string' ? stored.syncedCacheUpdatedAt : null,
+        chatSync,
     };
     extension_settings[extensionName] = settings;
+    state.chatSync.records = chatSync;
     return settings;
 }
 
@@ -1465,6 +1521,724 @@ async function refreshCharacterCacheFromJaniTavern({ fallbackResult = null } = {
     return loaded;
 }
 
+function normalizeChatSyncRecords(raw) {
+    const result = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+    for (const [characterKey, chats] of Object.entries(raw)) {
+        if (!characterKey || !chats || typeof chats !== 'object' || Array.isArray(chats)) continue;
+        const characterRecords = {};
+        for (const [fileKey, record] of Object.entries(chats)) {
+            if (!fileKey || !record || typeof record !== 'object') continue;
+            const messages = {};
+            const rawMessages = record.messages && typeof record.messages === 'object' ? record.messages : {};
+            for (const [mesId, entry] of Object.entries(rawMessages)) {
+                if (!/^\d+$/.test(mesId) || !entry || typeof entry !== 'object') continue;
+                const status = entry.status === 'synced' ? 'synced' : entry.status === 'failed' ? 'failed' : null;
+                if (!status) continue;
+                const normalizedEntry = {
+                    status,
+                    hash: typeof entry.hash === 'string' ? entry.hash : '',
+                };
+                if (entry.janitorMessageId !== undefined && entry.janitorMessageId !== null) {
+                    normalizedEntry.janitorMessageId = entry.janitorMessageId;
+                }
+                if (typeof entry.reason === 'string' && entry.reason) normalizedEntry.reason = entry.reason;
+                messages[mesId] = normalizedEntry;
+            }
+            characterRecords[fileKey] = {
+                updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : null,
+                mode: record.mode === 'chats' ? 'chats' : 'messages',
+                janitorChatId: record.janitorChatId !== undefined && record.janitorChatId !== null
+                    ? String(record.janitorChatId)
+                    : null,
+                janitorCharacterId: record.janitorCharacterId !== undefined && record.janitorCharacterId !== null
+                    ? String(record.janitorCharacterId)
+                    : null,
+                janitorCharacterName: typeof record.janitorCharacterName === 'string' ? record.janitorCharacterName : '',
+                janitorChatSummary: typeof record.janitorChatSummary === 'string' ? record.janitorChatSummary : '',
+                messages,
+            };
+        }
+        if (Object.keys(characterRecords).length > 0) result[characterKey] = characterRecords;
+    }
+    return result;
+}
+
+function getChatSyncRecord(characterKey, fileKey) {
+    if (!characterKey || !fileKey) return null;
+    const chats = state.chatSync.records[characterKey];
+    if (!chats || typeof chats !== 'object') return null;
+    const record = chats[fileKey];
+    return record && typeof record === 'object' ? record : null;
+}
+
+function setChatSyncRecord(characterKey, fileKey, record) {
+    if (!characterKey || !fileKey) return;
+    if (!state.chatSync.records[characterKey] || typeof state.chatSync.records[characterKey] !== 'object') {
+        state.chatSync.records[characterKey] = {};
+    }
+    state.chatSync.records[characterKey][fileKey] = record;
+    const stored = getStoredSettings();
+    stored.chatSync = state.chatSync.records;
+    saveSettingsDebounced();
+}
+
+function getCurrentStChatContext() {
+    if (selected_group) return null;
+    const chid = Number(this_chid);
+    if (!Number.isInteger(chid) || chid < 0) return null;
+    const character = Array.isArray(characters) ? characters[chid] : null;
+    if (!character || typeof character !== 'object') return null;
+    const avatar = String(character.avatar || '').trim();
+    const name = String(character.name || '').trim();
+    const characterKey = avatar || normalizeSyncKey(name) || `chid-${chid}`;
+    const fileKey = String(character.chat || '').trim() || '__active__';
+    return { chid, character, avatar, name, characterKey, fileKey };
+}
+
+function normalizeChatMessageText(value) {
+    return String(value ?? '')
+        .normalize('NFKC')
+        .replace(/\r\n?/g, '\n')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function computeChatMessageHash(role, text) {
+    const value = `${role}\u0000${normalizeChatMessageText(text)}`;
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < value.length; index += 1) {
+        hash ^= value.charCodeAt(index);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(36);
+}
+
+function getStMessageRole(message) {
+    if (!message || typeof message !== 'object') return null;
+    if (message.is_system === true) return null;
+    return message.is_user ? 'user' : 'assistant';
+}
+
+function getStMessageText(message) {
+    if (typeof message?.mes === 'string') return message.mes;
+    if (typeof message?.mes === 'number') return String(message.mes);
+    return '';
+}
+
+function resolveChatSyncState(mesEl) {
+    if (!(mesEl instanceof Element)) return null;
+    if (mesEl.classList.contains('smallSysMes')) return null;
+    const rawId = mesEl.getAttribute('mesid');
+    const mesId = rawId === null || rawId === '' ? NaN : Number(rawId);
+    if (!Number.isInteger(mesId) || mesId < 0) return null;
+    const context = getCurrentStChatContext();
+    if (!context) return null;
+    const message = Array.isArray(chat) ? chat[mesId] : null;
+    const role = getStMessageRole(message);
+    if (!role) return null;
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    const entry = record?.messages?.[String(mesId)];
+    if (!entry || (entry.status !== 'synced' && entry.status !== 'failed')) return null;
+    const hash = computeChatMessageHash(role, getStMessageText(message));
+    if (entry.hash && entry.hash !== hash) return null;
+    return {
+        status: entry.status,
+        reason: typeof entry.reason === 'string' ? entry.reason : '',
+        chatId: record.janitorChatId || null,
+    };
+}
+
+function compareStMessagesWithTranscript(stMessages, transcriptMessages) {
+    const janitor = (Array.isArray(transcriptMessages) ? transcriptMessages : [])
+        .map((message) => ({
+            role: message?.role === 'user' ? 'user' : 'assistant',
+            text: normalizeChatMessageText(message?.text ?? ''),
+            id: message?.id ?? null,
+        }))
+        .filter((message) => message.text);
+    const messages = Array.isArray(stMessages) ? stMessages : [];
+    const results = {};
+    const stats = { total: 0, synced: 0, failed: 0, skipped: 0, failedIndices: [] };
+    let pointer = 0;
+    for (let mesId = 0; mesId < messages.length; mesId += 1) {
+        const message = messages[mesId];
+        const role = getStMessageRole(message);
+        if (!role) {
+            stats.skipped += 1;
+            continue;
+        }
+        const text = normalizeChatMessageText(getStMessageText(message));
+        if (!text) {
+            stats.skipped += 1;
+            continue;
+        }
+        stats.total += 1;
+        const hash = computeChatMessageHash(role, text);
+        let found = -1;
+        for (let index = pointer; index < janitor.length; index += 1) {
+            if (janitor[index].role === role && janitor[index].text === text) {
+                found = index;
+                break;
+            }
+        }
+        if (found >= 0) {
+            pointer = found + 1;
+            const entry = { status: 'synced', hash };
+            if (janitor[found].id !== null && janitor[found].id !== undefined) {
+                entry.janitorMessageId = janitor[found].id;
+            }
+            results[mesId] = entry;
+            stats.synced += 1;
+        } else {
+            results[mesId] = {
+                status: 'failed',
+                hash,
+                reason: 'Message was not found in the JanitorAI chat.',
+            };
+            stats.failed += 1;
+            stats.failedIndices.push(mesId);
+        }
+    }
+    return { results, stats };
+}
+
+function scoreChatMatch(stats, transcriptLength) {
+    const ratio = stats.total > 0 ? stats.synced / stats.total : 0;
+    const coverage = transcriptLength > 0 ? stats.synced / transcriptLength : 0;
+    let score = stats.synced * 1000 + Math.round(ratio * 100) + Math.round(coverage * 100);
+    if (stats.failed === 0 && stats.synced > 0) score += 50;
+    return score;
+}
+
+function matchStChatsToJanitor(stChats, transcripts) {
+    const pairs = [];
+    for (let stIndex = 0; stIndex < stChats.length; stIndex += 1) {
+        const stMessages = stChats[stIndex].messages;
+        for (let janitorIndex = 0; janitorIndex < transcripts.length; janitorIndex += 1) {
+            const candidate = transcripts[janitorIndex];
+            const comparison = compareStMessagesWithTranscript(stMessages, candidate.transcript.messages);
+            if (comparison.stats.synced <= 0) continue;
+            pairs.push({
+                stIndex,
+                janitorIndex,
+                score: scoreChatMatch(comparison.stats, candidate.transcript.messages.length),
+            });
+        }
+    }
+    pairs.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const timeDelta = chatMetaTimestamp(transcripts[b.janitorIndex]) - chatMetaTimestamp(transcripts[a.janitorIndex]);
+        if (timeDelta !== 0) return timeDelta;
+        if (a.stIndex !== b.stIndex) return a.stIndex - b.stIndex;
+        return a.janitorIndex - b.janitorIndex;
+    });
+    const usedSt = new Set();
+    const usedJanitor = new Set();
+    const matches = new Map();
+    for (const pair of pairs) {
+        if (usedSt.has(pair.stIndex) || usedJanitor.has(pair.janitorIndex)) continue;
+        usedSt.add(pair.stIndex);
+        usedJanitor.add(pair.janitorIndex);
+        const candidate = transcripts[pair.janitorIndex];
+        const comparison = compareStMessagesWithTranscript(
+            stChats[pair.stIndex].messages,
+            candidate.transcript.messages,
+        );
+        matches.set(pair.stIndex, { candidate, comparison, score: pair.score });
+    }
+    return matches;
+}
+
+function chatMetaTimestamp(candidate) {
+    const parsed = Date.parse(candidate?.updatedAt || candidate?.transcript?.updatedAt || '');
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function findJanitorCharacterForContext(context) {
+    if (!context) return null;
+    const embedded = getEmbeddedJanitorCharacterId(context.character);
+    if (embedded) return { id: embedded, name: context.name, creatorName: '' };
+    const nameKey = normalizeSyncKey(context.name);
+    if (!nameKey) return null;
+    const entries = state.syncCache.byName.get(nameKey) || [];
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    const creatorKey = normalizeSyncKey(context.character?.data?.creator || context.character?.creator || '');
+    if (creatorKey) {
+        const creatorMatch = entries.find(
+            (entry) => normalizeSyncKey(entry.creatorName) === creatorKey,
+        );
+        if (creatorMatch) return creatorMatch;
+    }
+    return entries[0];
+}
+
+function describeChatSyncTargetMismatch(context, transcript) {
+    const resolved = findJanitorCharacterForContext(context);
+    const resolvedId = resolved?.id ? String(resolved.id) : '';
+    const targetId = transcript?.characterId !== undefined && transcript?.characterId !== null
+        ? String(transcript.characterId)
+        : '';
+    if (resolvedId && targetId && resolvedId !== targetId) {
+        const targetLabel = transcript?.characterName ? ` (${transcript.characterName})` : '';
+        return `The open JanitorAI chat is for a different character${targetLabel}. Open ${context.name}'s JanitorAI chat and try again.`;
+    }
+    const stName = normalizeSyncKey(context.name);
+    const targetName = normalizeSyncKey(transcript?.characterName || '');
+    if (stName && targetName && stName !== targetName) {
+        return `The open JanitorAI chat belongs to ${transcript.characterName}, not ${context.name}. Open the right chat in the JanitorAI window and try again.`;
+    }
+    return '';
+}
+
+function chatSyncErrorMessage(response, payload) {
+    const code = payload?.error?.code;
+    if (code === 'NO_TARGET') {
+        return payload?.error?.message
+            || 'Open a character chat in the JanitorAI window before syncing messages.';
+    }
+    if (response.status === 404) {
+        return 'JaniTavern does not have the Chat Management sync endpoints. Restart JaniTavern to load the new version.';
+    }
+    return payload?.error?.message
+        || (response.status === 401
+            ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+            : response.status === 403
+                ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                : `JaniTavern returned ${response.status}`);
+}
+
+async function requestChatSync(path, body, label, timeoutMs = CHAT_SYNC_REQUEST_TIMEOUT_MS) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}${path}`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify(body ?? {}),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (!response.ok) {
+            throw new Error(chatSyncErrorMessage(response, payload) || `JaniTavern returned ${response.status} while ${label}.`);
+        }
+        if (!payload || typeof payload !== 'object') {
+            throw new Error(`JaniTavern returned an empty answer while ${label}.`);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+function requestJanitorChatTranscript(chatId = null) {
+    return requestChatSync(
+        '/jani/chats/messages',
+        chatId ? { chatId: String(chatId) } : {},
+        'loading the JanitorAI chat transcript',
+    );
+}
+
+function requestJanitorCharacterChats(characterId) {
+    return requestChatSync(
+        '/jani/chats/list',
+        { characterId: String(characterId) },
+        'listing JanitorAI chats',
+        60000,
+    );
+}
+
+async function fetchStCharacterChatFileKeys(context) {
+    if (!context?.avatar) {
+        throw new Error('Could not read the current SillyTavern character.');
+    }
+    let response;
+    try {
+        response = await fetch('/api/characters/chats', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ avatar_url: context.avatar, simple: true }),
+            cache: 'no-store',
+        });
+    } catch {
+        throw new Error('Could not reach SillyTavern to list this character\'s chats.');
+    }
+    let payload = null;
+    try {
+        payload = await response.json();
+    } catch {
+        payload = null;
+    }
+    if (!response.ok) {
+        throw new Error(`SillyTavern returned ${response.status} while listing this character's chats.`);
+    }
+    if (!Array.isArray(payload)) {
+        if (payload?.error) return [];
+        throw new Error('SillyTavern returned an unexpected chat list.');
+    }
+    const files = [];
+    const seen = new Set();
+    for (const item of payload) {
+        const raw = typeof item === 'string' ? item : item?.file_id ?? item?.file_name;
+        if (!raw) continue;
+        const fileKey = String(raw).replace(/\.jsonl$/i, '').trim();
+        if (!fileKey || seen.has(fileKey)) continue;
+        seen.add(fileKey);
+        files.push(fileKey);
+    }
+    return files;
+}
+
+async function readStChatMessages(context, fileKey) {
+    if (fileKey === context.fileKey && context.chid === Number(this_chid) && Array.isArray(chat)) {
+        return chat.slice();
+    }
+    let response;
+    try {
+        response = await fetch('/api/chats/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                ch_name: context.name,
+                file_name: fileKey,
+                avatar_url: context.avatar,
+            }),
+            cache: 'no-store',
+        });
+    } catch {
+        throw new Error(`Could not reach SillyTavern to read ${fileKey}.`);
+    }
+    if (!response.ok) {
+        throw new Error(`SillyTavern returned ${response.status} while reading ${fileKey}.`);
+    }
+    const data = await response.json();
+    if (!Array.isArray(data) || data.length === 0) return [];
+    return data.slice(1);
+}
+
+function describeChatSyncRecord(record) {
+    if (!record || typeof record !== 'object') return '';
+    const entries = Object.values(record.messages || {});
+    const synced = entries.filter((entry) => entry?.status === 'synced').length;
+    const failed = entries.filter((entry) => entry?.status === 'failed').length;
+    const total = synced + failed;
+    if (total === 0) return '';
+    const parts = [`${synced} of ${total} message${total === 1 ? '' : 's'} synced`];
+    if (failed > 0) parts.push(`${failed} failed`);
+    if (record.janitorChatId) parts.push(`JanitorAI chat ${record.janitorChatId}`);
+    else if (record.mode === 'chats') parts.push('no matching JanitorAI chat');
+    return parts.join(' · ');
+}
+
+async function handleSyncMessagesClick() {
+    if (state.chatSync.busy) return;
+    const context = getCurrentStChatContext();
+    if (!context) {
+        state.chatSync.statusTone = 'error';
+        state.chatSync.statusText = 'Open a single SillyTavern character chat before syncing messages.';
+        state.chatSync.details = '';
+        renderChatSyncPanel();
+        return;
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        state.chatSync.statusTone = 'error';
+        state.chatSync.statusText = 'The current SillyTavern chat has no messages to sync.';
+        state.chatSync.details = '';
+        renderChatSyncPanel();
+        return;
+    }
+
+    state.chatSync.busy = true;
+    state.chatSync.mode = 'messages';
+    state.chatSync.statusTone = 'loading';
+    state.chatSync.statusText = 'Reading the open JanitorAI chat...';
+    state.chatSync.details = context.name || '';
+    renderChatSyncPanel();
+
+    try {
+        const transcript = await requestJanitorChatTranscript();
+        if (!Array.isArray(transcript.messages)) {
+            throw new Error('JanitorAI did not return the chat transcript.');
+        }
+        const mismatch = describeChatSyncTargetMismatch(context, transcript);
+        if (mismatch) throw new Error(mismatch);
+
+        const messages = Array.isArray(chat) ? chat.slice() : [];
+        const comparison = compareStMessagesWithTranscript(messages, transcript.messages);
+        const record = {
+            updatedAt: new Date().toISOString(),
+            mode: 'messages',
+            janitorChatId: transcript.chatId ?? null,
+            janitorCharacterId: transcript.characterId ?? null,
+            janitorCharacterName: transcript.characterName || '',
+            janitorChatSummary: transcript.summary || '',
+            messages: comparison.results,
+        };
+        setChatSyncRecord(context.characterKey, context.fileKey, record);
+        refreshSyncMarkers();
+
+        const { stats } = comparison;
+        const failedText = stats.failed > 0 ? `, ${stats.failed} failed` : '';
+        state.chatSync.statusTone = stats.failed > 0 ? 'warning' : 'ok';
+        state.chatSync.statusText = `Synced the current chat: ${stats.synced} of ${stats.total} message${stats.total === 1 ? '' : 's'} matched${failedText}.`;
+        state.chatSync.details = `${transcript.characterName || context.name} · JanitorAI chat ${transcript.chatId || 'unknown'}${stats.failed > 0 ? ` · Failed message${stats.failed === 1 ? '' : 's'}: ${stats.failedIndices.map((id) => `#${id + 1}`).join(', ')}` : ''}`;
+    } catch (error) {
+        state.chatSync.statusTone = 'error';
+        state.chatSync.statusText = `Sync Messages failed: ${formatError(error)}`;
+        state.chatSync.details = '';
+    } finally {
+        state.chatSync.busy = false;
+        state.chatSync.mode = null;
+        renderChatSyncPanel();
+    }
+}
+
+async function handleSyncChatsClick() {
+    if (state.chatSync.busy) return;
+    const context = getCurrentStChatContext();
+    if (!context) {
+        state.chatSync.statusTone = 'error';
+        state.chatSync.statusText = 'Open a single SillyTavern character chat before syncing chats.';
+        state.chatSync.details = '';
+        renderChatSyncPanel();
+        return;
+    }
+
+    state.chatSync.busy = true;
+    state.chatSync.mode = 'chats';
+    state.chatSync.statusTone = 'loading';
+    state.chatSync.statusText = 'Preparing chat sync...';
+    state.chatSync.details = context.name || '';
+    renderChatSyncPanel();
+
+    try {
+        let janitorCharacter = findJanitorCharacterForContext(context);
+        let janitorCharacterId = janitorCharacter?.id ? String(janitorCharacter.id) : '';
+        if (!janitorCharacterId) {
+            const targetTranscript = await requestJanitorChatTranscript();
+            if (!describeChatSyncTargetMismatch(context, targetTranscript) && targetTranscript.characterId) {
+                janitorCharacterId = String(targetTranscript.characterId);
+                janitorCharacter = { id: janitorCharacterId, name: targetTranscript.characterName || context.name };
+            }
+        }
+        if (!janitorCharacterId) {
+            throw new Error(
+                `Could not find the JanitorAI character for ${context.name}. Run a Full scan in Character Management or open this character's JanitorAI chat first.`,
+            );
+        }
+
+        state.chatSync.statusText = `Listing JanitorAI chats for ${context.name}...`;
+        renderChatSyncPanel();
+        const listPayload = await requestJanitorCharacterChats(janitorCharacterId);
+        const janitorChats = Array.isArray(listPayload?.chats) ? listPayload.chats : [];
+        if (janitorChats.length === 0) {
+            throw new Error(`JanitorAI has no chats for ${context.name}.`);
+        }
+
+        const transcripts = [];
+        const failedTranscripts = [];
+        for (let index = 0; index < janitorChats.length; index += 1) {
+            const chatMeta = janitorChats[index];
+            state.chatSync.statusText = 'Reading JanitorAI chats...';
+            state.chatSync.details = `${index + 1} of ${janitorChats.length}: ${chatMeta.summary || `Chat ${chatMeta.id}`}`;
+            renderChatSyncPanel();
+            try {
+                const transcript = await requestJanitorChatTranscript(chatMeta.id);
+                if (!Array.isArray(transcript.messages)) {
+                    throw new Error('JanitorAI did not return the chat transcript.');
+                }
+                transcripts.push({ ...chatMeta, transcript });
+            } catch (error) {
+                failedTranscripts.push({ id: chatMeta.id, error: formatError(error) });
+            }
+        }
+        if (transcripts.length === 0) {
+            throw new Error('Could not read any JanitorAI chats for this character.');
+        }
+
+        state.chatSync.statusText = 'Reading SillyTavern chats...';
+        state.chatSync.details = '';
+        renderChatSyncPanel();
+        const fileKeys = await fetchStCharacterChatFileKeys(context);
+        if (!fileKeys.includes(context.fileKey)) fileKeys.push(context.fileKey);
+        if (fileKeys.length === 0) {
+            throw new Error('No SillyTavern chats were found for this character.');
+        }
+
+        const failedFiles = [];
+        const stChats = [];
+        let matchedChats = 0;
+        let totalSynced = 0;
+        let totalFailed = 0;
+        let totalMessages = 0;
+        for (let index = 0; index < fileKeys.length; index += 1) {
+            const fileKey = fileKeys[index];
+            const fileLabel = fileKey === '__active__' ? `${context.name} (current chat)` : fileKey;
+            state.chatSync.statusText = 'Reading SillyTavern chats...';
+            state.chatSync.details = `${index + 1} of ${fileKeys.length}: ${fileLabel}`;
+            renderChatSyncPanel();
+
+            let stMessages;
+            try {
+                stMessages = await readStChatMessages(context, fileKey);
+            } catch (error) {
+                failedFiles.push({ fileKey, error: formatError(error) });
+                continue;
+            }
+            if (!Array.isArray(stMessages) || stMessages.length === 0) continue;
+            stChats.push({ fileKey, messages: stMessages });
+        }
+
+        state.chatSync.statusText = 'Matching SillyTavern chats...';
+        state.chatSync.details = '';
+        renderChatSyncPanel();
+        const matches = matchStChatsToJanitor(stChats, transcripts);
+
+        for (let index = 0; index < stChats.length; index += 1) {
+            const { fileKey, messages: stMessages } = stChats[index];
+            const best = matches.get(index) || null;
+
+            let results;
+            let stats;
+            let janitorChatId = null;
+            let janitorChatSummary = '';
+            let janitorCharacterName = context.name;
+            if (best) {
+                results = best.comparison.results;
+                stats = best.comparison.stats;
+                janitorChatId = best.candidate.transcript.chatId || best.candidate.id || null;
+                janitorChatSummary = best.candidate.summary || '';
+                janitorCharacterName = best.candidate.transcript.characterName || context.name;
+                matchedChats += 1;
+            } else {
+                const comparison = compareStMessagesWithTranscript(stMessages, []);
+                results = comparison.results;
+                stats = comparison.stats;
+                for (const entry of Object.values(results)) {
+                    if (entry && entry.status === 'failed') {
+                        entry.reason = 'No matching JanitorAI chat was found for this SillyTavern chat.';
+                    }
+                }
+            }
+            const record = {
+                updatedAt: new Date().toISOString(),
+                mode: 'chats',
+                janitorChatId,
+                janitorCharacterId,
+                janitorCharacterName,
+                janitorChatSummary,
+                messages: results,
+            };
+            setChatSyncRecord(context.characterKey, fileKey, record);
+            totalSynced += stats.synced;
+            totalFailed += stats.failed;
+            totalMessages += stats.total;
+        }
+        refreshSyncMarkers();
+
+        const failedText = totalFailed > 0 ? `, ${totalFailed} failed` : '';
+        state.chatSync.statusTone = totalFailed > 0 || failedFiles.length > 0 || failedTranscripts.length > 0 ? 'warning' : 'ok';
+        state.chatSync.statusText = `Synced ${fileKeys.length} SillyTavern chat${fileKeys.length === 1 ? '' : 's'}: matched ${matchedChats} JanitorAI chat${matchedChats === 1 ? '' : 's'}, ${totalSynced} of ${totalMessages} message${totalMessages === 1 ? '' : 's'} synced${failedText}.`;
+        const detailParts = [];
+        detailParts.push(`JanitorAI chats read: ${transcripts.length} of ${janitorChats.length}`);
+        if (failedTranscripts.length > 0) detailParts.push(`${failedTranscripts.length} could not be read`);
+        if (failedFiles.length > 0) detailParts.push(`${failedFiles.length} SillyTavern chat${failedFiles.length === 1 ? '' : 's'} could not be read`);
+        state.chatSync.details = detailParts.join(' · ');
+    } catch (error) {
+        state.chatSync.statusTone = 'error';
+        state.chatSync.statusText = `Sync Chats failed: ${formatError(error)}`;
+        state.chatSync.details = '';
+    } finally {
+        state.chatSync.busy = false;
+        state.chatSync.mode = null;
+        renderChatSyncPanel();
+    }
+}
+
+function renderChatSyncPanel() {
+    const panel = document.getElementById('jt_extra_panel_chats');
+    if (!panel) return;
+    const syncMessagesButton = document.getElementById('jt_extra_sync_messages');
+    const syncChatsButton = document.getElementById('jt_extra_sync_chats');
+    const syncMessagesLabel = document.getElementById('jt_extra_sync_messages_label');
+    const syncChatsLabel = document.getElementById('jt_extra_sync_chats_label');
+    const statusEl = document.getElementById('jt_extra_chat_sync_status');
+    const detailsEl = document.getElementById('jt_extra_chat_sync_details');
+    const contextEl = document.getElementById('jt_extra_chat_sync_context');
+    const busy = state.chatSync.busy;
+    for (const button of [syncMessagesButton, syncChatsButton]) {
+        if (!button) continue;
+        button.disabled = busy;
+        button.setAttribute('aria-busy', String(busy && state.chatSync.mode === (button === syncMessagesButton ? 'messages' : 'chats')));
+        button.classList.remove('is-busy');
+    }
+    if (syncMessagesButton) syncMessagesButton.classList.toggle('is-busy', busy && state.chatSync.mode === 'messages');
+    if (syncChatsButton) syncChatsButton.classList.toggle('is-busy', busy && state.chatSync.mode === 'chats');
+    if (syncMessagesLabel) {
+        syncMessagesLabel.textContent = busy && state.chatSync.mode === 'messages' ? 'Syncing...' : 'Sync Messages';
+    }
+    if (syncChatsLabel) {
+        syncChatsLabel.textContent = busy && state.chatSync.mode === 'chats' ? 'Syncing chats...' : 'Sync Chats';
+    }
+
+    const context = getCurrentStChatContext();
+    const record = context ? getChatSyncRecord(context.characterKey, context.fileKey) : null;
+    const linked = context ? findJanitorCharacterForContext(context) : null;
+
+    if (contextEl) {
+        if (!context) {
+            contextEl.textContent = 'Open a single SillyTavern character chat to sync messages and chats.';
+        } else {
+            const chatLabel = context.fileKey === '__active__' ? 'current chat' : context.fileKey;
+            const linkLabel = linked?.id ? `JanitorAI character linked (${linked.id})` : 'No JanitorAI character link found in the character or sync cache';
+            contextEl.textContent = `Current chat: ${context.name} · ${chatLabel} · ${linkLabel}`;
+        }
+    }
+
+    if (statusEl) {
+        let tone = state.chatSync.statusTone;
+        let text = state.chatSync.statusText;
+        if (!text) {
+            if (record) {
+                tone = 'ok';
+                text = `Last chat sync: ${describeChatSyncRecord(record)}`;
+            } else {
+                tone = '';
+                text = 'Sync Messages checks every message in the current SillyTavern chat against the open JanitorAI chat. Sync Chats checks all chats of this character against all of its JanitorAI chats.';
+            }
+        }
+        statusEl.textContent = text;
+        statusEl.dataset.state = tone || '';
+    }
+    if (detailsEl) {
+        let details = state.chatSync.details;
+        if (!details && record) {
+            details = describeChatSyncRecord(record);
+            if (record.updatedAt) {
+                const when = formatCacheTimestamp(record.updatedAt);
+                if (when) details = details ? `${details} · ${when}` : when;
+            }
+        }
+        detailsEl.textContent = details || '';
+    }
+}
+
 function getEmbeddedJanitorCharacterId(character) {
     if (!character || typeof character !== 'object') return '';
     const data = character.data && typeof character.data === 'object' ? character.data : {};
@@ -1547,6 +2321,29 @@ function resolveMessageSyncState(mesEl) {
     return current ? isCharacterSynced(current) : false;
 }
 
+function createSyncMarkerElement(kind) {
+    const marker = document.createElement('span');
+    marker.className = `jt-extra-sync-marker jt-extra-sync-marker--${kind}`;
+    marker.setAttribute('role', 'img');
+    marker.dataset.jtExtraSyncMarker = '1';
+    const icon = document.createElement('i');
+    icon.setAttribute('aria-hidden', 'true');
+    marker.append(icon);
+    return marker;
+}
+
+function findSyncMarkerChild(container, kind) {
+    if (!(container instanceof Element)) return null;
+    for (const child of container.children) {
+        if (child.classList
+            && child.classList.contains('jt-extra-sync-marker')
+            && child.classList.contains(`jt-extra-sync-marker--${kind}`)) {
+            return child;
+        }
+    }
+    return null;
+}
+
 function findDirectSyncMarker(container) {
     if (!(container instanceof Element)) return null;
     for (const child of container.children) {
@@ -1555,21 +2352,8 @@ function findDirectSyncMarker(container) {
     return null;
 }
 
-function updateSyncMarkerElement(container, { synced, chat = false } = {}) {
-    if (!(container instanceof Element)) return null;
-    let marker = findDirectSyncMarker(container);
-    if (!marker) {
-        marker = document.createElement('span');
-        marker.className = `jt-extra-sync-marker ${chat ? 'jt-extra-sync-marker--chat' : 'jt-extra-sync-marker--sidebar'}`;
-        marker.setAttribute('role', 'img');
-        marker.dataset.jtExtraSyncMarker = '1';
-        const icon = document.createElement('i');
-        icon.setAttribute('aria-hidden', 'true');
-        marker.append(icon);
-    }
-    const stateValue = synced ? 'synced' : 'unsynced';
-    const title = synced ? SYNC_MARKER_SYNCED_TITLE : SYNC_MARKER_UNSYNCED_TITLE;
-    const iconClass = synced ? 'fa-solid fa-check' : 'fa-solid fa-xmark';
+function updateMarkerContent(marker, { stateValue, title, iconClass }) {
+    if (!(marker instanceof Element)) return marker;
     if (marker.dataset.state !== stateValue) marker.dataset.state = stateValue;
     if (marker.getAttribute('title') !== title) marker.setAttribute('title', title);
     if (marker.getAttribute('aria-label') !== title) marker.setAttribute('aria-label', title);
@@ -1580,10 +2364,26 @@ function updateSyncMarkerElement(container, { synced, chat = false } = {}) {
         marker.append(icon);
     }
     if (!icon.classList.contains('fa-solid')) icon.classList.add('fa-solid');
-    if (!icon.classList.contains(synced ? 'fa-check' : 'fa-xmark')) {
+    const iconName = iconClass.split(' ').find((name) => name === 'fa-check' || name === 'fa-xmark') || 'fa-check';
+    if (!icon.classList.contains(iconName)) {
         icon.classList.remove('fa-check', 'fa-xmark');
-        icon.classList.add(synced ? 'fa-check' : 'fa-xmark');
+        icon.classList.add(iconName);
     }
+    return marker;
+}
+
+function updateSyncMarkerElement(container, { synced, chat = false, kind = null, stateValue = null, title = null, iconClass = null } = {}) {
+    if (!(container instanceof Element)) return null;
+    const markerKind = kind || (chat ? 'chat' : 'sidebar');
+    let marker = findSyncMarkerChild(container, markerKind);
+    if (!marker) {
+        marker = createSyncMarkerElement(markerKind);
+        container.append(marker);
+    }
+    const resolvedState = stateValue || (synced ? 'synced' : 'unsynced');
+    const resolvedTitle = title || (synced ? SYNC_MARKER_SYNCED_TITLE : SYNC_MARKER_UNSYNCED_TITLE);
+    const resolvedIcon = iconClass || (synced ? 'fa-solid fa-check' : 'fa-solid fa-xmark');
+    updateMarkerContent(marker, { stateValue: resolvedState, title: resolvedTitle, iconClass: resolvedIcon });
     return marker;
 }
 
@@ -1605,7 +2405,7 @@ function refreshSyncMarkers() {
         const synced = isCharacterSynced(character);
         row.dataset.jtExtraSync = synced ? 'synced' : 'unsynced';
         const nameEl = block.querySelector('.ch_name');
-        const marker = updateSyncMarkerElement(block, { synced, chat: false });
+        const marker = updateSyncMarkerElement(block, { synced, kind: 'sidebar' });
         if (!marker) continue;
         if (nameEl && nameEl.parentElement === block) {
             if (marker.previousElementSibling !== nameEl) nameEl.after(marker);
@@ -1617,18 +2417,58 @@ function refreshSyncMarkers() {
     const messageRows = document.querySelectorAll('#chat .mes');
     for (const mes of messageRows) {
         if (!(mes instanceof HTMLElement)) continue;
-        const wrapper = mes.querySelector('.mesAvatarWrapper');
-        if (!wrapper) continue;
+        const header = mes.querySelector('.mes_block > .ch_name');
+        if (!header) continue;
         const synced = resolveMessageSyncState(mes);
-        const existing = findDirectSyncMarker(wrapper);
-        if (synced === null) {
-            existing?.remove();
-            wrapper.classList.remove('jt-extra-sync-host');
+        const chatState = resolveChatSyncState(mes);
+        let group = header.querySelector(':scope > .jt-extra-message-markers');
+        if (synced === null && chatState === null) {
+            group?.remove();
+            const wrapper = mes.querySelector('.mesAvatarWrapper');
+            wrapper?.classList.remove('jt-extra-sync-host');
+            findDirectSyncMarker(wrapper)?.remove();
             continue;
         }
-        wrapper.classList.add('jt-extra-sync-host');
-        const marker = updateSyncMarkerElement(wrapper, { synced, chat: true });
-        if (marker && marker.parentElement !== wrapper) wrapper.append(marker);
+        if (!group) {
+            group = document.createElement('span');
+            group.className = 'jt-extra-message-markers';
+            group.dataset.jtExtraMessageMarkers = '1';
+            header.insertBefore(group, header.querySelector(':scope > .mes_buttons'));
+        }
+
+        let chatSyncMarker = findSyncMarkerChild(group, 'chat-sync');
+        if (chatState) {
+            if (!chatSyncMarker) {
+                chatSyncMarker = createSyncMarkerElement('chat-sync');
+                group.prepend(chatSyncMarker);
+            }
+            const chatSynced = chatState.status === 'synced';
+            const baseTitle = chatSynced ? CHAT_SYNC_MARKER_SYNCED_TITLE : CHAT_SYNC_MARKER_FAILED_TITLE;
+            const title = !chatSynced && chatState.reason ? `${baseTitle}: ${chatState.reason}` : baseTitle;
+            updateMarkerContent(chatSyncMarker, {
+                stateValue: chatSynced ? 'synced' : 'failed',
+                title,
+                iconClass: chatSynced ? 'fa-solid fa-check' : 'fa-solid fa-xmark',
+            });
+        } else {
+            chatSyncMarker?.remove();
+        }
+
+        let charSyncMarker = findSyncMarkerChild(group, 'chat');
+        if (synced !== null) {
+            if (!charSyncMarker) {
+                charSyncMarker = createSyncMarkerElement('chat');
+                group.append(charSyncMarker);
+            }
+            updateMarkerContent(charSyncMarker, {
+                stateValue: synced ? 'synced' : 'unsynced',
+                title: synced ? SYNC_MARKER_SYNCED_TITLE : SYNC_MARKER_UNSYNCED_TITLE,
+                iconClass: synced ? 'fa-solid fa-check' : 'fa-solid fa-xmark',
+            });
+        } else {
+            charSyncMarker?.remove();
+        }
+        if (group.children.length === 0) group.remove();
     }
 }
 
@@ -1637,6 +2477,7 @@ function scheduleSyncMarkerRefresh() {
     state.markerRefreshTimer = window.setTimeout(() => {
         try {
             refreshSyncMarkers();
+            if (state.chatManagerOpen) renderChatSyncPanel();
         } catch (error) {
             state.markerRefreshTimer = null;
             console.warn(`[${extensionName}] Could not refresh sync markers:`, error);
@@ -1880,7 +2721,34 @@ function ensureCharacterManagerModal() {
                             <input type="checkbox" id="jt_extra_select_all_characters">
                             <span>Select all</span>
                         </label>
+                        <div class="jt-extra-search-field">
+                            <i class="fa-solid fa-magnifying-glass jt-extra-search-icon" aria-hidden="true"></i>
+                            <input type="search" id="jt_extra_character_search" class="jt-extra-search-input" placeholder="Search..." aria-label="Search characters" autocomplete="off" spellcheck="false">
+                        </div>
                         <span id="jt_extra_selection_summary" class="jt-extra-selection-summary"></span>
+                    </div>
+                    <div id="jt_extra_filter_bar" class="jt-extra-filter-bar jt-extra-hidden" role="group" aria-label="Character filters">
+                        <div class="jt-extra-filter-group" role="group" aria-label="Rating">
+                            <span class="jt-extra-filter-label">Rating</span>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="rating" data-filter-value="sfw" aria-pressed="false">SFW</button>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="rating" data-filter-value="nsfw" aria-pressed="false">NSFW</button>
+                        </div>
+                        <div class="jt-extra-filter-group" role="group" aria-label="Visibility">
+                            <span class="jt-extra-filter-label">Visibility</span>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="visibility" data-filter-value="public" aria-pressed="false">Public</button>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="visibility" data-filter-value="private" aria-pressed="false">Private</button>
+                        </div>
+                        <div class="jt-extra-filter-group" role="group" aria-label="Ownership">
+                            <span class="jt-extra-filter-label">Ownership</span>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="ownership" data-filter-value="owned" aria-pressed="false">Owned</button>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="ownership" data-filter-value="not-owned" aria-pressed="false">Not owned</button>
+                        </div>
+                        <div class="jt-extra-filter-group" role="group" aria-label="Favorites">
+                            <span class="jt-extra-filter-label">Favorites</span>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="favorite" data-filter-value="favorites" aria-pressed="false">Favorites</button>
+                            <button type="button" class="jt-extra-filter-chip" data-filter-group="favorite" data-filter-value="non-favorites" aria-pressed="false">Non-favorites</button>
+                        </div>
+                        <button type="button" id="jt_extra_clear_filters" class="jt-extra-clear-filters jt-extra-hidden">Clear filters</button>
                     </div>
                     <div id="jt_extra_characters_list" class="jt-extra-characters-list"></div>
                     <div class="jt-extra-modal-footer">
@@ -1892,9 +2760,40 @@ function ensureCharacterManagerModal() {
                     </div>
                 </section>
                 <section id="jt_extra_panel_chats" class="jt-extra-panel jt-extra-hidden" role="tabpanel" aria-labelledby="jt_extra_tab_chats">
-                    <div class="jt-extra-placeholder">
+                    <div class="jt-extra-panel-toolbar">
+                        <div class="jt-extra-scan-actions" role="group" aria-label="Chat sync actions">
+                            <button type="button" id="jt_extra_sync_messages" class="menu_button jt-extra-primary-button" title="Sync Messages: compare every message in the current SillyTavern chat with the open JanitorAI chat and mark each message as synced or failed.">
+                                <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+                                <span id="jt_extra_sync_messages_label">Sync Messages</span>
+                            </button>
+                            <button type="button" id="jt_extra_sync_chats" class="menu_button jt-extra-primary-button" title="Sync Chats: match every SillyTavern chat of this character with its JanitorAI chats and mark all messages.">
+                                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                                <span id="jt_extra_sync_chats_label">Sync Chats</span>
+                            </button>
+                        </div>
+                        <div class="jt-extra-scan-summary">
+                            <p id="jt_extra_chat_sync_context" class="jt-extra-cache-summary"></p>
+                            <p id="jt_extra_chat_sync_status" class="jt-extra-panel-status" role="status" aria-live="polite"></p>
+                            <p id="jt_extra_chat_sync_details" class="jt-extra-cache-summary"></p>
+                        </div>
+                    </div>
+                    <div class="jt-extra-chat-sync-legend" aria-label="Message marker legend">
+                        <span class="jt-extra-chat-sync-legend-item">
+                            <span class="jt-extra-sync-marker jt-extra-sync-marker--chat-sync" data-state="synced" aria-hidden="true"><i class="fa-solid fa-check"></i></span>
+                            <span>Message synced with JanitorAI</span>
+                        </span>
+                        <span class="jt-extra-chat-sync-legend-item">
+                            <span class="jt-extra-sync-marker jt-extra-sync-marker--chat-sync" data-state="failed" aria-hidden="true"><i class="fa-solid fa-xmark"></i></span>
+                            <span>Message sync failed</span>
+                        </span>
+                        <span class="jt-extra-chat-sync-legend-item">
+                            <span class="jt-extra-sync-marker jt-extra-sync-marker--chat" data-state="synced" aria-hidden="true"><i class="fa-solid fa-check"></i></span>
+                            <span>Character synced with JaniTavern</span>
+                        </span>
+                    </div>
+                    <div class="jt-extra-placeholder jt-extra-chat-sync-help">
                         <i class="fa-solid fa-comments" aria-hidden="true"></i>
-                        <p>Chat Management tools will be added here in a future update.</p>
+                        <p><strong>Sync Messages</strong> checks every message in the current SillyTavern chat against the JanitorAI chat open in the JaniTavern window. <strong>Sync Chats</strong> checks every SillyTavern chat of this character against all of its JanitorAI chats and links each chat to its best match.</p>
                     </div>
                 </section>
             </div>
@@ -1926,17 +2825,43 @@ function bindCharacterManagerEvents() {
     });
     document.getElementById('jt_extra_sync_characters')?.addEventListener('click', () => handleSyncCharactersClick('full'));
     document.getElementById('jt_extra_quick_scan')?.addEventListener('click', () => handleSyncCharactersClick('quick'));
+    document.getElementById('jt_extra_sync_messages')?.addEventListener('click', handleSyncMessagesClick);
+    document.getElementById('jt_extra_sync_chats')?.addEventListener('click', handleSyncChatsClick);
     document.getElementById('jt_extra_import_characters')?.addEventListener('click', handleImportCharactersClick);
     bindDefinitionTooltipEvents();
     document.getElementById('jt_extra_select_all_characters')?.addEventListener('change', (event) => {
         const scan = state.characterScan;
         const characters = Array.isArray(scan.result?.characters) ? scan.result.characters : [];
+        const visible = filterCharacters(characters, state.characterFilters);
         const checked = Boolean(event.target?.checked);
-        scan.selected = new Set(checked ? characters.map((character) => character.id) : []);
+        for (const character of visible) {
+            if (checked) scan.selected.add(character.id);
+            else scan.selected.delete(character.id);
+        }
         for (const checkbox of document.querySelectorAll('#jt_extra_characters_list .jt-extra-character-select')) {
             if (checkbox instanceof HTMLInputElement) checkbox.checked = checked;
         }
         updateCharacterSelectionUi(scan);
+    });
+    document.getElementById('jt_extra_character_search')?.addEventListener('input', (event) => {
+        state.characterFilters.query = event.target instanceof HTMLInputElement ? event.target.value : '';
+        renderCharacterPanel();
+    });
+    document.getElementById('jt_extra_filter_bar')?.addEventListener('click', (event) => {
+        const target = event.target instanceof Element ? event.target.closest('button') : null;
+        if (!target) return;
+        if (target.id === 'jt_extra_clear_filters') {
+            resetCharacterFilters();
+            const search = document.getElementById('jt_extra_character_search');
+            if (search instanceof HTMLInputElement) search.value = '';
+            renderCharacterPanel();
+            return;
+        }
+        const group = target.getAttribute('data-filter-group');
+        const value = target.getAttribute('data-filter-value');
+        if (!group || !value || !(group in CHARACTER_FILTER_DEFAULTS) || group === 'query') return;
+        state.characterFilters[group] = state.characterFilters[group] === value ? '' : value;
+        renderCharacterPanel();
     });
     document.addEventListener('keydown', (event) => {
         if (!state.chatManagerOpen) return;
@@ -2028,6 +2953,7 @@ function setCharacterManagerTab(tab) {
     chatsTab.tabIndex = showCharacters ? -1 : 0;
     charactersPanel.classList.toggle('jt-extra-hidden', !showCharacters);
     chatsPanel.classList.toggle('jt-extra-hidden', showCharacters);
+    if (!showCharacters) renderChatSyncPanel();
 }
 
 function renderCharacterManager() {
@@ -2042,6 +2968,7 @@ function renderCharacterManager() {
     overlay.setAttribute('aria-hidden', 'false');
     setCharacterManagerTab(state.chatManagerTab);
     renderCharacterPanel();
+    renderChatSyncPanel();
 }
 
 function characterBadges(character) {
@@ -2055,6 +2982,69 @@ function characterBadges(character) {
     if (character.isNsfw === true) badges.push({ text: 'NSFW', className: 'jt-extra-badge-warn' });
     if (character.status === 'partial') badges.push({ text: 'List data only', className: 'jt-extra-badge-warn' });
     return badges;
+}
+
+function characterIsOwned(character) {
+    if (!character || typeof character !== 'object') return false;
+    if (character.owned === true) return true;
+    return Array.isArray(character.sources) && character.sources.includes('owned');
+}
+
+function characterIsFavorite(character) {
+    return Boolean(character && Array.isArray(character.sources) && character.sources.includes('favorites'));
+}
+
+function characterMatchesSearch(character, query) {
+    const queryKey = normalizeSyncKey(query);
+    if (!queryKey) return true;
+    const tags = Array.isArray(character?.tags)
+        ? character.tags.map((tag) => (typeof tag === 'string' ? tag : tag?.name || '')).join(' ')
+        : '';
+    const haystack = normalizeSyncKey([
+        character?.name,
+        character?.creatorName,
+        character?.description,
+        tags,
+    ].join(' '));
+    return queryKey.split(' ').every((token) => haystack.includes(token));
+}
+
+function characterMatchesFilters(character, filters) {
+    if (!character || typeof character !== 'object') return false;
+    const active = filters || state.characterFilters;
+    if (!active) return true;
+    if (!characterMatchesSearch(character, active.query)) return false;
+    if (active.rating === 'sfw' && character.isNsfw !== false) return false;
+    if (active.rating === 'nsfw' && character.isNsfw !== true) return false;
+    if (active.visibility === 'public' && character.isPublic !== true) return false;
+    if (active.visibility === 'private' && character.isPublic !== false) return false;
+    const owned = characterIsOwned(character);
+    if (active.ownership === 'owned' && !owned) return false;
+    if (active.ownership === 'not-owned' && owned) return false;
+    const favorite = characterIsFavorite(character);
+    if (active.favorite === 'favorites' && !favorite) return false;
+    if (active.favorite === 'non-favorites' && favorite) return false;
+    return true;
+}
+
+function filterCharacters(characters, filters = state.characterFilters) {
+    const list = Array.isArray(characters) ? characters : [];
+    return list.filter((character) => characterMatchesFilters(character, filters));
+}
+
+function hasActiveCharacterFilters(filters = state.characterFilters) {
+    if (!filters) return false;
+    return Boolean(
+        String(filters.query || '').trim()
+        || filters.rating
+        || filters.visibility
+        || filters.ownership
+        || filters.favorite,
+    );
+}
+
+function resetCharacterFilters() {
+    state.characterFilters = { ...CHARACTER_FILTER_DEFAULTS };
 }
 
 function buildCharacterRow(character, scan) {
@@ -2217,19 +3207,28 @@ function describeImportSummary(summary) {
 
 function updateCharacterSelectionUi(scan) {
     const characters = Array.isArray(scan.result?.characters) ? scan.result.characters : [];
+    const visible = filterCharacters(characters, state.characterFilters);
+    const filtered = hasActiveCharacterFilters();
     const selectAll = document.getElementById('jt_extra_select_all_characters');
     const summary = document.getElementById('jt_extra_selection_summary');
     const importButton = document.getElementById('jt_extra_import_characters');
     const importLabel = document.getElementById('jt_extra_import_label');
     const selectedCount = characters.filter((character) => scan.selected.has(character.id)).length;
+    const visibleSelectedCount = visible.filter((character) => scan.selected.has(character.id)).length;
     const busy = scan.status === 'scanning' || scan.importing;
     if (selectAll) {
-        selectAll.checked = characters.length > 0 && selectedCount === characters.length;
-        selectAll.indeterminate = selectedCount > 0 && selectedCount < characters.length;
-        selectAll.disabled = busy || characters.length === 0;
+        selectAll.checked = visible.length > 0 && visibleSelectedCount === visible.length;
+        selectAll.indeterminate = visibleSelectedCount > 0 && visibleSelectedCount < visible.length;
+        selectAll.disabled = busy || visible.length === 0;
     }
     if (summary) {
-        summary.textContent = characters.length > 0 ? `${selectedCount} of ${characters.length} selected` : '';
+        if (characters.length === 0) {
+            summary.textContent = '';
+        } else if (filtered) {
+            summary.textContent = `${visibleSelectedCount} of ${visible.length} shown selected${selectedCount !== visibleSelectedCount ? ` (${selectedCount} total)` : ''}`;
+        } else {
+            summary.textContent = `${selectedCount} of ${characters.length} selected`;
+        }
     }
     if (importButton) importButton.disabled = busy || selectedCount === 0;
     if (importLabel) {
@@ -2252,6 +3251,9 @@ function renderCharacterPanel() {
     const countsEl = document.getElementById('jt_extra_scan_counts');
     const cacheSummaryEl = document.getElementById('jt_extra_cache_summary');
     const toolbar = document.getElementById('jt_extra_results_toolbar');
+    const filterBar = document.getElementById('jt_extra_filter_bar');
+    const clearFilters = document.getElementById('jt_extra_clear_filters');
+    const searchInput = document.getElementById('jt_extra_character_search');
     const list = document.getElementById('jt_extra_characters_list');
     const importStatus = document.getElementById('jt_extra_import_status');
     if (!statusEl || !list) return;
@@ -2321,11 +3323,35 @@ function renderCharacterPanel() {
 
     renderCharacterScanIssues(result);
 
+    const filters = state.characterFilters;
+    const filtered = hasActiveCharacterFilters(filters);
+    const visibleCharacters = filterCharacters(characters, filters);
+    if (searchInput instanceof HTMLInputElement && searchInput.value !== filters.query) {
+        searchInput.value = filters.query;
+    }
+    if (filterBar) {
+        filterBar.classList.toggle('jt-extra-hidden', characters.length === 0);
+        for (const chip of filterBar.querySelectorAll('.jt-extra-filter-chip')) {
+            const group = chip.getAttribute('data-filter-group');
+            const value = chip.getAttribute('data-filter-value');
+            const active = Boolean(group && value && filters[group] === value);
+            chip.classList.toggle('is-active', active);
+            chip.setAttribute('aria-pressed', String(active));
+            chip.disabled = busy;
+        }
+        if (clearFilters) clearFilters.classList.toggle('jt-extra-hidden', !filtered);
+    }
     if (toolbar) toolbar.classList.toggle('jt-extra-hidden', characters.length === 0);
     const previousScrollTop = list.scrollTop;
     list.replaceChildren();
-    if (characters.length > 0) {
-        for (const character of characters) list.append(buildCharacterRow(character, scan));
+    if (visibleCharacters.length > 0) {
+        for (const character of visibleCharacters) list.append(buildCharacterRow(character, scan));
+    } else if (characters.length > 0) {
+        list.append(createElement(
+            'p',
+            'jt-extra-list-empty',
+            'No characters match your search or filters. Clear the filters to see all synced characters.',
+        ));
     } else {
         const skippedCount = Number(result?.skipped) || 0;
         const foundCount = Number(result?.found) || 0;

@@ -7,6 +7,50 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.113 - 2026-12-30
+--------------------
+Added
+- Character Management now has a realtime Search... field between Select all
+  and the selection summary. It matches synced characters by name, creator,
+  description, and tags.
+- Character Management filter chips for Rating (SFW / NSFW), Visibility
+  (Public / Private), Ownership (Owned / Not owned), and Favorites
+  (Favorites / Non-favorites). Each group is a single-select toggle, groups
+  combine with AND, Select all only changes visible filtered rows, and the
+  selection summary shows the visible selection alongside the total.
+- Chat Management now has Sync Messages and Sync Chats actions. Sync Messages
+  compares every message in the current SillyTavern chat with the JanitorAI
+  chat open in the JaniTavern window. Sync Chats compares all SillyTavern
+  chats of the current character with all of that character's JanitorAI chats
+  and links each SillyTavern chat to its best one-to-one match.
+- Synced messages get a light purple check mark to the left of the existing
+  green character-sync check; failed messages get a light purple cross mark.
+  User messages get only the light purple chat-sync mark. The tab includes a
+  marker legend and short help text.
+- Chat-sync results are saved per character and chat file in the extension
+  settings with a normalized role/text hash. Editing or swiping a message
+  hides its stale mark until the text matches again or the chat is synced
+  again.
+
+Changed
+- Message sync markers now sit together in the message header before the
+  message action buttons, with the chat-sync marker first (left of the green
+  character-sync marker).
+- The Chat Management tab replaces its placeholder with the Sync Messages and
+  Sync Chats controls, current-chat context line, status, and last-sync
+  details.
+- README documents character search and filters, Chat Management chat sync,
+  the JaniTavern /jani/chats/messages and /jani/chats/list endpoints, marker
+  behavior, and matching rules.
+
+Fixed
+- Nothing.
+
+Removed
+- The Chat Management tab placeholder text.
+
+--------------------------------------------------------------------------------
+
 0.1.112 - 2026-12-29
 --------------------
 Added

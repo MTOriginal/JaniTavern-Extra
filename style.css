@@ -498,6 +498,128 @@ dialog.jt-extra-modal-overlay::backdrop {
     font-size: 0.88em;
     opacity: 0.85;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.jt-extra-search-field {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 220px;
+    max-width: 440px;
+    min-width: 0;
+    margin: 0 auto;
+}
+
+.jt-extra-search-icon {
+    position: absolute;
+    left: 11px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.85em;
+    opacity: 0.6;
+    pointer-events: none;
+}
+
+.jt-extra-search-input {
+    width: 100%;
+    min-height: 34px;
+    margin: 0;
+    padding: 6px 12px 6px 32px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    background-color: var(--black30a);
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    font-size: 0.92em;
+    line-height: 1.3;
+    box-sizing: border-box;
+}
+
+.jt-extra-search-input::placeholder {
+    color: var(--SmartThemeBodyColor);
+    opacity: 0.65;
+}
+
+.jt-extra-search-input:focus {
+    outline: 2px solid var(--SmartThemeQuoteColor);
+    outline-offset: 1px;
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+.jt-extra-filter-bar {
+    flex-shrink: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+    padding: 0 2px 2px;
+}
+
+.jt-extra-filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.jt-extra-filter-label {
+    margin-right: 2px;
+    font-size: 0.78em;
+    opacity: 0.7;
+}
+
+.jt-extra-filter-chip {
+    padding: 3px 9px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    background-color: transparent;
+    color: var(--SmartThemeBodyColor);
+    font: inherit;
+    font-size: 0.8em;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.jt-extra-filter-chip:hover:not(:disabled),
+.jt-extra-filter-chip:focus-visible {
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+.jt-extra-filter-chip:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor);
+    outline-offset: 1px;
+}
+
+.jt-extra-filter-chip.is-active {
+    border-color: var(--SmartThemeQuoteColor);
+    background-color: var(--black30a);
+    color: var(--SmartThemeQuoteColor);
+    font-weight: 600;
+}
+
+.jt-extra-filter-chip:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.jt-extra-clear-filters {
+    margin-left: auto;
+    padding: 2px 4px;
+    border: 0;
+    background-color: transparent;
+    color: var(--SmartThemeQuoteColor);
+    font: inherit;
+    font-size: 0.8em;
+    cursor: pointer;
+    text-decoration: underline;
+}
+
+.jt-extra-clear-filters:focus-visible {
+    outline: 2px solid var(--SmartThemeQuoteColor);
+    outline-offset: 2px;
+    border-radius: 4px;
 }
 
 .jt-extra-characters-list {
@@ -741,6 +863,16 @@ dialog.jt-extra-modal-overlay::backdrop {
     color: var(--fullred, #e5534b);
 }
 
+.jt-extra-sync-marker--chat-sync[data-state="synced"],
+.jt-extra-sync-marker--chat-sync[data-state="failed"] {
+    border-color: rgba(192, 132, 252, 0.78);
+    color: #c084fc;
+}
+
+.jt-extra-sync-marker--chat-sync[data-state="failed"] {
+    background-color: rgba(88, 48, 128, 0.35);
+}
+
 #rm_print_characters_block .character_name_block > .jt-extra-sync-marker {
     flex: 0 0 auto;
     align-self: center;
@@ -749,15 +881,17 @@ dialog.jt-extra-modal-overlay::backdrop {
     text-overflow: clip;
 }
 
-.mesAvatarWrapper.jt-extra-sync-host {
-    position: relative;
+.mes_block .ch_name > .jt-extra-message-markers {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    flex: 0 0 auto;
+    gap: 4px;
+    margin-left: auto;
+    margin-right: 4px;
 }
 
-.mesAvatarWrapper > .jt-extra-sync-marker--chat {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    z-index: 3;
+.jt-extra-message-markers .jt-extra-sync-marker {
     width: 18px;
     height: 18px;
     font-size: 10px;
@@ -800,8 +934,35 @@ dialog.jt-extra-modal-overlay::backdrop {
 
 .jt-extra-placeholder p {
     margin: 0;
-    max-width: 380px;
+    max-width: 420px;
     line-height: 1.45;
+}
+
+.jt-extra-placeholder p strong {
+    color: var(--SmartThemeBodyColor);
+}
+
+.jt-extra-chat-sync-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 18px;
+    padding: 10px 12px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    font-size: 0.88em;
+    line-height: 1.35;
+}
+
+.jt-extra-chat-sync-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.jt-extra-chat-sync-help {
+    min-height: 130px;
 }
 
 /* Live Edit button at the top of the latest SillyTavern character message. */
