@@ -103,6 +103,7 @@ const state = {
     appSettingsController: null,
     appSettingsSequence: 0,
     liveEditPendingId: null,
+    liveEditContext: null,
     liveEditInFlight: 0,
     liveEditRefreshTimer: null,
     swipeNavRetryTimer: null,
@@ -1091,10 +1092,17 @@ async function cancelContinue() {
     }
 }
 
-async function requestEdit(text) {
+async function requestEdit(text, context = null) {
     const baseUrl = getJaniTavernBaseUrl();
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), EDIT_TIMEOUT_MS);
+    const body = { text };
+    if (typeof context?.originalText === 'string' && context.originalText.length > 0) {
+        body.originalText = context.originalText;
+    }
+    if (Number.isInteger(context?.swipeId) && context.swipeId >= 0) {
+        body.swipeId = context.swipeId;
+    }
 
     try {
         let response;
@@ -1102,7 +1110,7 @@ async function requestEdit(text) {
             response = await fetch(`${baseUrl}/jani/edit`, {
                 method: 'POST',
                 headers: getBridgeHeaders({ 'content-type': 'application/json' }),
-                body: JSON.stringify({ text }),
+                body: JSON.stringify(body),
                 signal: controller.signal,
                 cache: 'no-store',
             });
@@ -1539,6 +1547,10 @@ function normalizeChatSyncRecords(raw) {
                     status,
                     hash: typeof entry.hash === 'string' ? entry.hash : '',
                 };
+                const hashes = Array.isArray(entry.hashes)
+                    ? [...new Set(entry.hashes.filter((hash) => typeof hash === 'string' && hash))]
+                    : [];
+                if (hashes.length > 0) normalizedEntry.hashes = hashes;
                 if (entry.janitorMessageId !== undefined && entry.janitorMessageId !== null) {
                     normalizedEntry.janitorMessageId = entry.janitorMessageId;
                 }
@@ -1642,7 +1654,10 @@ function resolveChatSyncState(mesEl) {
     const entry = record?.messages?.[String(mesId)];
     if (!entry || (entry.status !== 'synced' && entry.status !== 'failed')) return null;
     const hash = computeChatMessageHash(role, getStMessageText(message));
-    if (entry.hash && entry.hash !== hash) return null;
+    const acceptedHashes = Array.isArray(entry.hashes) && entry.hashes.length > 0
+        ? entry.hashes
+        : (entry.hash ? [entry.hash] : []);
+    if (acceptedHashes.length > 0 && !acceptedHashes.includes(hash)) return null;
     return {
         status: entry.status,
         reason: typeof entry.reason === 'string' ? entry.reason : '',
@@ -1650,14 +1665,46 @@ function resolveChatSyncState(mesEl) {
     };
 }
 
+function getStMessageTexts(message) {
+    const texts = [];
+    const push = (value) => {
+        const text = normalizeChatMessageText(value);
+        if (text && !texts.includes(text)) texts.push(text);
+    };
+    push(getStMessageText(message));
+    if (Array.isArray(message?.swipes)) {
+        for (const swipe of message.swipes) push(swipe);
+    }
+    return texts;
+}
+
 function compareStMessagesWithTranscript(stMessages, transcriptMessages) {
     const janitor = (Array.isArray(transcriptMessages) ? transcriptMessages : [])
-        .map((message) => ({
-            role: message?.role === 'user' ? 'user' : 'assistant',
-            text: normalizeChatMessageText(message?.text ?? ''),
-            id: message?.id ?? null,
-        }))
-        .filter((message) => message.text);
+        .map((message) => {
+            const role = message?.role === 'user' ? 'user' : 'assistant';
+            const texts = [];
+            const idByText = new Map();
+            const addText = (value, id) => {
+                const text = normalizeChatMessageText(value ?? '');
+                if (!text) return;
+                if (!texts.includes(text)) texts.push(text);
+                if (id !== null && id !== undefined && !idByText.has(text)) idByText.set(text, id);
+            };
+            addText(message?.text, message?.id ?? null);
+            if (Array.isArray(message?.swipes)) {
+                const swipeIds = Array.isArray(message?.swipeIds) ? message.swipeIds : [];
+                for (let index = 0; index < message.swipes.length; index += 1) {
+                    addText(message.swipes[index], swipeIds[index] ?? null);
+                }
+            }
+            return {
+                role,
+                texts,
+                idByText,
+                id: message?.id ?? null,
+            };
+        })
+        .filter((message) => message.texts.length > 0);
     const messages = Array.isArray(stMessages) ? stMessages : [];
     const results = {};
     const stats = { total: 0, synced: 0, failed: 0, skipped: 0, failedIndices: [] };
@@ -1676,18 +1723,36 @@ function compareStMessagesWithTranscript(stMessages, transcriptMessages) {
         }
         stats.total += 1;
         const hash = computeChatMessageHash(role, text);
+        const stTexts = getStMessageTexts(message);
         let found = -1;
         for (let index = pointer; index < janitor.length; index += 1) {
-            if (janitor[index].role === role && janitor[index].text === text) {
+            const candidate = janitor[index];
+            if (candidate.role === role && candidate.texts.includes(text)) {
                 found = index;
                 break;
             }
         }
+        if (found < 0) {
+            for (let index = pointer; index < janitor.length; index += 1) {
+                const candidate = janitor[index];
+                if (candidate.role !== role) continue;
+                if (stTexts.some((candidateText) => candidate.texts.includes(candidateText))) {
+                    found = index;
+                    break;
+                }
+            }
+        }
         if (found >= 0) {
             pointer = found + 1;
+            const matched = janitor[found];
+            const matchedTexts = stTexts.filter((candidateText) => matched.texts.includes(candidateText));
+            const matchedHashes = [...new Set(matchedTexts.map((matchedText) => computeChatMessageHash(role, matchedText)))];
             const entry = { status: 'synced', hash };
-            if (janitor[found].id !== null && janitor[found].id !== undefined) {
-                entry.janitorMessageId = janitor[found].id;
+            if (matchedHashes.length > 0) entry.hashes = matchedHashes;
+            const primaryId = matched.idByText.get(text);
+            const janitorMessageId = primaryId ?? matched.idByText.get(matchedTexts[0]) ?? matched.id;
+            if (janitorMessageId !== null && janitorMessageId !== undefined) {
+                entry.janitorMessageId = janitorMessageId;
             }
             results[mesId] = entry;
             stats.synced += 1;
@@ -3923,18 +3988,55 @@ async function runImportCurrentChat() {
             throw new Error('The SillyTavern character changed while the chat was being exported. Try again.');
         }
 
-        const fileName = String(result?.fileName || 'JanitorAI chat.json');
+        const userName = name1 || 'User';
+        const characterName = character.name || 'Character';
+        const chatLines = [JSON.stringify({
+            chat_metadata: {},
+            user_name: userName,
+            character_name: characterName,
+        })];
+        for (const message of messages) {
+            const isUser = Boolean(message?.userId);
+            const rawMes = typeof message?.msg === 'string' ? message.msg : '';
+            const rawSwipes = !isUser && Array.isArray(message?.swipes)
+                ? message.swipes.filter((item) => typeof item === 'string')
+                : [];
+            const swipes = rawSwipes.length > 0 ? rawSwipes.slice() : (!isUser ? [rawMes] : null);
+            let swipeId = 0;
+            if (swipes) {
+                const rawSwipeId = Number.isInteger(message?.swipe_id) ? message.swipe_id : 0;
+                swipeId = Math.min(swipes.length - 1, Math.max(0, rawSwipeId));
+                if (rawMes) swipes[swipeId] = rawMes;
+            }
+            const mes = swipes ? swipes[swipeId] : rawMes;
+            const entry = {
+                name: isUser ? userName : characterName,
+                is_user: isUser,
+                send_date: new Date().toISOString(),
+                mes,
+                extra: {},
+            };
+            if (swipes) {
+                entry.swipes = swipes;
+                entry.swipe_id = swipeId;
+            }
+            chatLines.push(JSON.stringify(entry));
+        }
+        const rawFileName = String(result?.fileName || 'JanitorAI chat.json');
+        const fileName = rawFileName.toLowerCase().endsWith('.jsonl')
+            ? rawFileName
+            : `${rawFileName.replace(/\.json$/i, '')}.jsonl`;
         const chatFile = new File(
-            [JSON.stringify(result.json)],
-            fileName.toLowerCase().endsWith('.json') ? fileName : `${fileName}.json`,
+            [chatLines.join('\n')],
+            fileName,
             { type: 'application/json' },
         );
         const form = new FormData();
-        form.set('file_type', 'json');
+        form.set('file_type', 'jsonl');
         form.set('avatar', chatFile);
-        form.set('user_name', name1 || 'User');
+        form.set('user_name', userName);
         form.set('avatar_url', character.avatar);
-        form.set('character_name', character.name || 'Character');
+        form.set('character_name', characterName);
 
         let response;
         try {
@@ -4628,6 +4730,11 @@ async function handleLiveEditClick(event) {
     const targetId = latest.mesId;
     const targetMessage = latest.message;
     state.liveEditPendingId = targetId;
+    state.liveEditContext = {
+        mesId: targetId,
+        originalText: getStMessageText(targetMessage),
+        swipeId: Number.isInteger(targetMessage?.swipe_id) && targetMessage.swipe_id >= 0 ? targetMessage.swipe_id : null,
+    };
     let opened = false;
     try {
         await messageEdit(targetId);
@@ -4638,12 +4745,14 @@ async function handleLiveEditClick(event) {
     } catch (error) {
         const message = formatError(error);
         state.liveEditPendingId = null;
+        state.liveEditContext = null;
         setActionStatus('error', `Live Edit failed: ${message}`);
         notify('error', `Live Edit failed: ${message}`);
         return;
     }
     if (!opened) {
         if (state.liveEditPendingId === targetId) state.liveEditPendingId = null;
+        if (state.liveEditContext?.mesId === targetId) state.liveEditContext = null;
         const message = 'SillyTavern did not open the editor for the latest reply. Try again.';
         setActionStatus('error', message);
         notify('error', message);
@@ -4660,7 +4769,7 @@ async function handleLiveEditClick(event) {
     updateLiveEditButton();
 }
 
-async function syncLiveEditToJaniTavern(text) {
+async function syncLiveEditToJaniTavern(text, context = null) {
     const editedText = typeof text === 'string' ? text : '';
     if (!editedText.trim()) {
         const message = 'The edited SillyTavern message is empty, so JanitorAI was not updated.';
@@ -4672,7 +4781,7 @@ async function syncLiveEditToJaniTavern(text) {
     updateLiveEditButton();
     setActionStatus('loading', 'Saving the edited message to JanitorAI...');
     try {
-        const result = await requestEdit(editedText);
+        const result = await requestEdit(editedText, context);
         const changed = result?.changed !== false;
         const message = changed
             ? 'Edited message saved in SillyTavern and JanitorAI.'
@@ -4715,11 +4824,15 @@ function bindLiveEditEvents() {
     eventSource.on(event_types.MESSAGE_EDITED, (messageId) => {
         const id = Number(messageId);
         if (state.liveEditPendingId === null || Number(state.liveEditPendingId) !== id) return;
+        const context = state.liveEditContext && Number(state.liveEditContext.mesId) === id
+            ? state.liveEditContext
+            : null;
         state.liveEditPendingId = null;
+        state.liveEditContext = null;
         const editedText = typeof chat[id]?.mes === 'string' ? chat[id].mes : '';
         scheduleLiveEditRefresh();
         window.setTimeout(() => {
-            syncLiveEditToJaniTavern(editedText);
+            syncLiveEditToJaniTavern(editedText, context);
         }, 0);
     });
 
@@ -4728,6 +4841,7 @@ function bindLiveEditEvents() {
         if (state.liveEditPendingId === null || Number(state.liveEditPendingId) !== id) return;
         if (!document.getElementById('curEditTextarea')) {
             state.liveEditPendingId = null;
+            state.liveEditContext = null;
             setActionStatus('', 'Live Edit cancelled.');
             scheduleLiveEditRefresh();
         }
@@ -4736,6 +4850,7 @@ function bindLiveEditEvents() {
     eventSource.on(event_types.CHAT_CHANGED, () => {
         if (state.liveEditPendingId !== null) {
             state.liveEditPendingId = null;
+            state.liveEditContext = null;
             setActionStatus('', 'Live Edit cancelled.');
         }
         scheduleLiveEditRefresh();
