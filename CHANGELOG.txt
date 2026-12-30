@@ -7,6 +7,56 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.114 - 2026-12-30
+--------------------
+Added
+- Open Chat Page action in the JTavern menu. It checks that the current
+  SillyTavern character is synced with JanitorAI, then opens that character's
+  latest JanitorAI chat in the JaniTavern browser window through
+  POST /jani/open-chat. The action can be hidden in JaniTavern Extra settings.
+- Per-message Live Edit and Live Fork buttons on every user and character
+  message after the initial greeting, plus Live Delete on user messages.
+  Action bars show whether each message is synced, and Live Delete is hidden
+  on character messages.
+- Live Delete asks JanitorAI to delete the matched synced user message and
+  everything after it, marks the affected sync entries as failed with the
+  reason "Deleted from JanitorAI by Live Delete.", and leaves the SillyTavern
+  messages untouched.
+- Live Fork opens the matched JanitorAI message's More actions menu and clicks
+  Fork into new chat. It leaves the stored sync records unchanged and reminds
+  you to run Sync Messages in the new chat before further live actions.
+- JaniTavern settings now include a Show "Open Chat Page" action checkbox, and
+  the Live message actions group explains the live message buttons.
+
+Changed
+- Live Edit now appears on every synced user and character message after the
+  initial greeting instead of only above the latest character reply, and edits
+  the exact SillyTavern message whose button was clicked.
+- Live Edit sends the target message role, JanitorAI chat ID, synced JanitorAI
+  message ID, swipe index, and original text to POST /jani/edit. After a
+  successful edit, the stored sync entry's hashes and JanitorAI message ID are
+  updated so the edited message stays synced.
+- Live Edit, Live Delete, and Live Fork require a synced message. When a
+  message is not synced, the extension shows a warning with the sync failure
+  reason and does not send a bridge request or open an editor.
+- Sync records now store janitorMessageId for matched JanitorAI messages and
+  hashes for every matching swipe alternative.
+- README documents Open Chat Page, per-message Live Edit, Live Delete, and
+  Live Fork, and the new JaniTavern endpoints.
+
+Fixed
+- Live Edit now targets the exact matching JanitorAI reply alternative instead
+  of assuming the last rendered alternative wrapper.
+- Swipe handling for Live Edit, import, and chat sync now preserves every
+  reply and greeting alternative and selects the active alternative correctly.
+- Importing or syncing chats no longer loses swipe alternatives after syncing
+  or editing messages.
+
+Removed
+- The single Live Edit button above the latest character reply.
+
+--------------------------------------------------------------------------------
+
 0.1.113 - 2026-12-30
 --------------------
 Added

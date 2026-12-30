@@ -48,6 +48,10 @@
                 <input type="checkbox" id="jt_extra_show_open_new_chat">
                 <span>Show "Open New Chat" action</span>
             </label>
+            <label class="jt-extra-check" for="jt_extra_show_open_chat_page">
+                <input type="checkbox" id="jt_extra_show_open_chat_page">
+                <span>Show "Open Chat Page" action</span>
+            </label>
             <label class="jt-extra-check" for="jt_extra_show_import_current_chat">
                 <input type="checkbox" id="jt_extra_show_import_current_chat">
                 <span>Show "Import Current Chat" action</span>
@@ -68,16 +72,16 @@
                 <input type="checkbox" id="jt_extra_show_continue">
                 <span>Show "Continue" action</span>
             </label>
-            <small class="jt-extra-hint">The JTavern button beside the message box opens these actions. Open New Chat starts a fresh chat in SillyTavern and in JanitorAI and switches the JanitorAI window to it. Import Current Chat exports the open JanitorAI chat as HTML, converts it to a SillyTavern chat file, imports it for the selected character, and opens it. These two work in new-chat or open-chat mode. Enhance and Write run in the open JanitorAI chat through its real Commands menu, keep the result, and place it in the SillyTavern message box for review. Swipe regenerates the last JanitorAI reply and streams it into SillyTavern; Continue appends the next part of the last JanitorAI reply to the same SillyTavern message. Both require open-chat mode in JaniTavern. The Chat Management button next to JTavern opens Character Management for Full/Quick scanning of JanitorAI characters, importing them into SillyTavern, and marking synced characters in SillyTavern's character sidebar and chat.</small>
+            <small class="jt-extra-hint">The JTavern button beside the message box opens these actions. Open New Chat starts a fresh chat in SillyTavern and in JanitorAI and switches the JanitorAI window to it. Open Chat Page checks that the current SillyTavern character is synced with JanitorAI and opens that character's latest JanitorAI chat in the JaniTavern browser window. Import Current Chat exports the open JanitorAI chat as HTML, converts it to a SillyTavern chat file, imports it for the selected character, and opens it. Open New Chat and Import Current Chat work in new-chat or open-chat mode. Enhance and Write run in the open JanitorAI chat through its real Commands menu, keep the result, and place it in the SillyTavern message box for review. Swipe regenerates the last JanitorAI reply and streams it into SillyTavern; Continue appends the next part of the last JanitorAI reply to the same SillyTavern message. Both require open-chat mode in JaniTavern. The Chat Management button next to JTavern opens Character Management for Full/Quick scanning of JanitorAI characters, importing them into SillyTavern, and marking synced characters in SillyTavern's character sidebar and chat.</small>
         </div>
 
         <div class="jt-extra-settings-group">
-            <div class="jt-extra-settings-title">Live Edit</div>
+            <div class="jt-extra-settings-title">Live message actions</div>
             <label class="jt-extra-check" for="jt_extra_show_live_edit">
                 <input type="checkbox" id="jt_extra_show_live_edit">
-                <span>Show "Live Edit" button on later replies</span>
+                <span>Show Live Edit, Live Delete, and Live Fork buttons on messages</span>
             </label>
-            <small class="jt-extra-hint">Adds a Live Edit button at the top of the latest SillyTavern character reply. Edit the text in SillyTavern, then confirm with SillyTavern's check mark to save it to the SillyTavern message and the open JanitorAI chat. The button is hidden on the initial greeting because JanitorAI cannot edit first messages. Requires open-chat mode in JaniTavern.</small>
+            <small class="jt-extra-hint">Adds Live Edit and Live Fork at the top of every character and user message after the first greeting, plus Live Delete on user messages. These actions need the message to be synced first: run Sync Messages in Chat Management. Live Edit edits that exact SillyTavern message and saves it to the matching JanitorAI message when you confirm with SillyTavern's check mark. Live Delete removes that user message and everything after it in JanitorAI. Live Fork opens the JanitorAI message's more actions menu and forks it into a new chat. The initial greeting is skipped because JanitorAI cannot match it safely. Requires open-chat mode in JaniTavern.</small>
         </div>
 
         <div class="jt-extra-settings-group">

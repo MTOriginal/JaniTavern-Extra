@@ -965,11 +965,19 @@ dialog.jt-extra-modal-overlay::backdrop {
     min-height: 130px;
 }
 
-/* Live Edit button at the top of the latest SillyTavern character message. */
+/* Live Edit, Live Delete, and Live Fork buttons at the top of SillyTavern messages. */
 .jt-extra-live-edit-bar {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
+    gap: 6px;
     margin: 0 0 2px;
+}
+
+.jt-extra-message-action-button.jt-extra-action-delete:hover:not(:disabled),
+.jt-extra-message-action-button.jt-extra-action-delete:focus-visible {
+    border-color: var(--fullred);
+    color: var(--fullred);
 }
 
 .jt-extra-live-edit-button {

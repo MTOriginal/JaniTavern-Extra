@@ -1,6 +1,6 @@
 # JaniTavern Extra
 
-SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, a **Chat Management** button beside it for scanning JanitorAI characters with **Full scan** or **Quick scan**, searching and filtering them, importing them into SillyTavern, comparing SillyTavern chats with JanitorAI chats using **Sync Messages** and **Sync Chats**, and marking which SillyTavern characters and chats are synced with JaniTavern, a **Live Edit** button above the latest character reply, synced **previous / next swipe** arrows with a position counter below the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
+SillyTavern extension for [JaniTavern](https://github.com/MTOriginal/JaniTavern), the desktop bridge that connects SillyTavern to JanitorAI. It adds a compact **JTavern** menu to the chat bar with **Open New Chat**, **Open Chat Page**, **Import Current Chat**, **Enhance**, **Write**, **Swipe**, and **Continue** actions, per-message **Live Edit**, **Live Delete**, and **Live Fork** buttons on synced messages, a **Chat Management** button beside it for scanning JanitorAI characters with **Full scan** or **Quick scan**, searching and filtering them, importing them into SillyTavern, comparing SillyTavern chats with JanitorAI chats using **Sync Messages** and **Sync Chats**, and marking which SillyTavern characters and chats are synced with JaniTavern, synced **previous / next swipe** arrows with a position counter below the latest character reply, lets you edit JaniTavern's chat behavior and response length settings from SillyTavern, and keeps JanitorAI's temperature and max response tokens in sync with SillyTavern.
 
 ## Install
 
@@ -75,15 +75,16 @@ The **Chat Management** tab compares SillyTavern chats with JanitorAI chats. It 
 
 Messages are compared in order against the JanitorAI transcript. Role and text must match after normalization: Unicode NFKC, line endings collapsed, zero-width characters removed, and runs of whitespace collapsed to one space. A SillyTavern message matches when its current text or any of its swipe alternatives matches an alternative in the JanitorAI transcript. Each synced message is marked with a light purple check; each message that is not found gets a light purple cross whose tooltip gives the reason. System messages are skipped, and non-message content such as an opening banner is not part of the compared transcript.
 
-Chat-sync results are stored in the extension settings under `chatSync`, keyed by the character's avatar filename and the SillyTavern chat file name. Each stored message keeps its status and hashes of the normalized role and text for every matching swipe alternative. Because of those hashes, editing a synced message or switching to a swipe whose text is not in the JanitorAI transcript hides its mark (and the character-sync position stays intact), while switching among matched swipe alternatives keeps the mark, until the text matches a stored hash again or **Sync Messages** / **Sync Chats** is run again. Stored results and hashes survive SillyTavern reloads, and switching between chats shows each chat's own marks. **Sync Messages** updates only the open chat's record; **Sync Chats** updates records for all of that character's chats.
+Chat-sync results are stored in the extension settings under `chatSync`, keyed by the character's avatar filename and the SillyTavern chat file name. Each stored message keeps its status, its matched `janitorMessageId`, and hashes of the normalized role and text for every matching swipe alternative. Because of those hashes, editing a synced message or switching to a swipe whose text is not in the JanitorAI transcript hides its mark (and the character-sync position stays intact), while switching among matched swipe alternatives keeps the mark, until the text matches a stored hash again or **Sync Messages** / **Sync Chats** is run again. Stored results and hashes survive SillyTavern reloads, and switching between chats shows each chat's own marks. **Sync Messages** updates only the open chat's record; **Sync Chats** updates records for all of that character's chats.
 
 Chat sync needs JaniTavern open, signed in to JanitorAI, and able to reach JanitorAI; **Sync Messages** additionally needs an open JanitorAI chat, and **Sync Chats** needs a linked JanitorAI character ID (run a Full scan in Character Management or open the character's JanitorAI chat first if the character is not linked). Both work through the same LAN and API-key rules as the other JaniTavern endpoints.
 
 ## JTavern menu
 
-A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with six actions, divided into chat management and writing tools:
+A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens a compact vertical menu with seven actions, divided into chat management and writing tools:
 
 - **Open New Chat** opens a new chat in SillyTavern and a new chat in JanitorAI for the selected character, then switches the JanitorAI window to the new chat.
+- **Open Chat Page** checks that the current SillyTavern character is synced with JanitorAI and opens that character's latest JanitorAI chat in the JaniTavern browser window.
 - **Import Current Chat** exports the open JanitorAI chat as an HTML transcript and conversation JSON, imports the conversation as a SillyTavern chat for the selected character, and opens it.
 - **Enhance** sends the message box text to the **Enhance my draft** action in the open JanitorAI character chat, clicks **Keep** when JanitorAI finishes, and puts the kept text back in the SillyTavern message box for review.
 - **Write** does the same with JanitorAI's **Write something for me** action, using the message box text as the note.
@@ -92,11 +93,11 @@ A single **JTavern** button appears in SillyTavern's chat bar. Clicking it opens
 
 **Open New Chat** and **Import Current Chat** appear above **Enhance**, **Write**, **Swipe**, and **Continue**, separated by a divider.
 
-A **Live Edit** button also appears at the top of the latest SillyTavern character reply. Clicking it opens SillyTavern's own message editor; when you confirm the edit, the extension saves the edited text to the SillyTavern message and sends it to JanitorAI to update the matching message in the open chat. The button is hidden on the initial greeting because JanitorAI cannot edit first messages; it appears on later character replies.
+Every user and character message after the initial greeting has an action bar at the top of its message block with **Live Edit** and **Live Fork** buttons; user messages also have **Live Delete**. Clicking **Live Edit** opens SillyTavern's own message editor for that exact message; when you confirm the edit, the extension saves the edited text to SillyTavern and updates the matching synced message in the open JanitorAI chat. **Live Delete** and **Live Fork** act on the matching synced JanitorAI message. The initial greeting has no live action bar because JanitorAI cannot match it safely.
 
 A small **< 1/2 >** swipe bar also appears at the bottom-left of the latest SillyTavern character reply. The arrows move to the previous or next swipe in SillyTavern and move the open JanitorAI chat to the matching reply alternative at the same time. On the initial greeting before any user message, the arrows sync SillyTavern's first-message swipes with JanitorAI's alternate greetings instead. Clicking **>** on the last SillyTavern swipe runs the same flow as the menu **Swipe** action and generates a new swipe.
 
-Each action and the Live Edit button can be hidden under **Extensions -> JaniTavern Extra**. The menu closes when you click outside it, press Escape, or choose an action.
+Each menu action can be hidden under **Extensions -> JaniTavern Extra**, and the **Live message actions** group has a master toggle for all per-message Live Edit, Live Delete, and Live Fork buttons. The menu closes when you click outside it, press Escape, or choose an action.
 
 ### Open New Chat
 
@@ -104,6 +105,13 @@ Each action and the Live Edit button can be hidden under **Extensions -> JaniTav
 
 1. The extension calls JaniTavern's `POST /jani/new-chat` endpoint. JaniTavern creates a new JanitorAI chat for the current character and persona, updates the active target, and switches the JanitorAI window to it regardless of the **Switch the JanitorAI window to each new chat** setting.
 2. The extension then asks SillyTavern to start a new chat for the selected character using SillyTavern's own new-chat flow.
+
+### Open Chat Page
+
+**Open Chat Page** checks that the current SillyTavern character is synced with a JanitorAI character, then opens that character's latest JanitorAI chat in the JaniTavern browser window. It works with SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL and a single character selected (not a group), and does not require open-chat mode.
+
+1. The extension resolves the selected SillyTavern character to its linked JanitorAI character ID (from the imported card or the synced character cache) and calls JaniTavern's `POST /jani/open-chat` endpoint with the character ID and name.
+2. JaniTavern lists that character's JanitorAI chats, picks the most recently updated one, updates the active target, focuses or reopens the JanitorAI window, and navigates it to that chat. If the character is not synced or has no JanitorAI chats, the extension shows an error instead.
 
 ### Import Current Chat
 
@@ -146,15 +154,38 @@ The extension cancels the armed swipe when the action finishes or fails to start
 
 The extension cancels the armed continuation when the action finishes or fails to start. The armed continuation also expires on JaniTavern after one minute. Normal SillyTavern requests are never turned into continuations automatically.
 
-### Live Edit
+### Live Edit, Live Delete, and Live Fork
 
-**Live Edit** appears at the top of the latest SillyTavern character reply. It requires JaniTavern in open-chat mode and SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL.
+After an open SillyTavern chat is synced with JanitorAI using **Sync Messages** or **Sync Chats**, every user and character message after the initial greeting shows a small action bar at the top of its message block. The bar contains **Live Edit** and **Live Fork** on both user and character messages, plus **Live Delete** on user messages only. Each bar records the message's synced state, and the actions require JaniTavern in open-chat mode and SillyTavern set to **Custom (OpenAI-compatible)** with JaniTavern's Base URL.
 
-1. Clicking **Live Edit** opens SillyTavern's own message editor for the latest character reply and remembers which swipe (its original text and index) is being edited. You can edit the text as usual.
+If a message is not synced, or its sync status is stale or failed, clicking any live action shows a warning with the sync failure reason and does not send a request to JaniTavern or open an editor. Run **Sync Messages** in **Chat Management** first. The initial greeting has no action bar because JanitorAI cannot match it safely.
+
+#### Live Edit
+
+**Live Edit** works on any synced user or character message after the initial greeting. Clicking it opens SillyTavern's own message editor for that exact message and remembers the message ID, its role, the original text, the active swipe index, and the synced JanitorAI message ID when it matches the active alternative.
+
+1. Clicking **Live Edit** opens SillyTavern's own message editor for the message whose button was clicked. You can edit the text as usual.
 2. Confirm with SillyTavern's green check mark. SillyTavern saves the edited text to the message and closes its editor.
-3. The extension sends the saved text together with the original swipe text and index to JaniTavern's `POST /jani/edit` endpoint. JaniTavern finds the matching alternative among the latest bot message group in the open JanitorAI chat, switches to that alternative if needed, clicks its **Edit** button, replaces the text with the edited text, and clicks the green confirm tick.
+3. The extension sends the saved text, original text, chat ID, message ID, role, and swipe index to JaniTavern's `POST /jani/edit` endpoint. JaniTavern finds the matching message in the open JanitorAI chat by its synced message ID or by role and normalized original text, switches to the matching alternative if needed, opens its editor, replaces the text, and confirms with the green tick.
+4. After JaniTavern updates the message, the extension updates the stored sync entry's hashes and JanitorAI message ID so the edited message stays marked as synced. If the current SillyTavern swipe is not the alternative stored as the primary sync hash, the extension lets JaniTavern match the alternative by text instead of sending a mismatched message ID.
 
 If the edited SillyTavern swipe has no matching alternative in JanitorAI, or JaniTavern rejects the edit or is unreachable, the edit stays saved in SillyTavern and the extension shows an error telling you that JanitorAI was not updated. If you cancel SillyTavern's editor, nothing is sent to JaniTavern. Ordinary SillyTavern edits that were not started from **Live Edit** are not sent to JanitorAI.
+
+#### Live Delete
+
+**Live Delete** appears only on synced user messages. After you confirm, the extension sends the target chat ID, synced JanitorAI message ID, role, and original text to JaniTavern's `POST /jani/delete` endpoint.
+
+1. JaniTavern locates the matching JanitorAI user message in the open chat, clicks its **Delete** button, and confirms the **Delete Message** dialog.
+2. JanitorAI deletes that message and every message after it in the JanitorAI chat.
+3. JaniTavern reports how many messages were removed. The extension marks the target message and every later message in the stored sync record as failed with the reason `Deleted from JanitorAI by Live Delete.` Their live action bars and sync markers become unsynced/failed, so further live actions on those messages are blocked until you sync again. SillyTavern messages are not changed or deleted.
+
+#### Live Fork
+
+**Live Fork** works on synced user and character messages after the initial greeting. The extension sends the target chat ID, synced JanitorAI message ID, role, and original text to JaniTavern's `POST /jani/fork` endpoint.
+
+1. JaniTavern locates the matching JanitorAI message in the open chat, opens its **More actions** menu, and clicks **Fork into new chat**.
+2. The extension shows a notification telling you to run **Sync Messages** in the new chat before using further live actions.
+3. Live Fork does not change the stored sync records or the SillyTavern chat.
 
 ### Synced swipe arrows
 
@@ -191,7 +222,7 @@ JaniTavern also reads the account's real JanitorAI context limit from the plan (
 
 ## Using SillyTavern on another device
 
-The JTavern menu actions (including Open New Chat, Import Current Chat, Swipe, and Continue), Chat Management Full/Quick character scans, synced-cache refresh, imports, and chat sync (Sync Messages / Sync Chats through `/jani/chats/messages` and `/jani/chats/list`), Live Edit, the synced swipe arrows, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
+The JTavern menu actions (including Open New Chat, Open Chat Page, Import Current Chat, Swipe, and Continue), Chat Management Full/Quick character scans, synced-cache refresh, imports, and chat sync (Sync Messages / Sync Chats through `/jani/chats/messages` and `/jani/chats/list`), per-message Live Edit, Live Delete, and Live Fork, the synced swipe arrows, JaniTavern settings, and generation sync work from SillyTavern on another device, such as SillyTavern in Termux on Android:
 
 1. In JaniTavern, tick **Allow connections from other devices on my local network** and save it.
 2. On the other device, put JaniTavern's LAN Base URL (for example `http://192.168.1.3:7777/v1`) in **Chat Completion -> Custom -> Base URL**. The extension uses the same URL for menu actions, JaniTavern settings, and sync.
@@ -209,7 +240,8 @@ Generation changes require JaniTavern to be open and signed in to JanitorAI.
 - **Enhance** and **Write** always use JanitorAI's own persona and chat context. They do not add messages to the SillyTavern chat.
 - **Swipe** adds a new swipe alternative from JanitorAI's open chat to the last SillyTavern reply. Stop SillyTavern's generation if you want to cancel waiting for it.
 - **Continue** appends JanitorAI's continuation text to the same SillyTavern message. Stop SillyTavern's generation if you want to cancel waiting for it.
-- **Live Edit** uses SillyTavern's own editor and saves to JanitorAI when you confirm, targeting the JanitorAI alternative that matches the SillyTavern swipe being edited. It only mirrors edits that start from the Live Edit button and reports an error if the edited swipe has no matching JanitorAI alternative. It is hidden and blocked on the initial greeting because JanitorAI cannot edit first messages, and works on later character replies.
+- **Open Chat Page** works for any synced character, requires a single selected SillyTavern character (not a group), and opens the character's most recently updated JanitorAI chat in the JaniTavern window without changing either SillyTavern chat.
+- **Live Edit**, **Live Delete**, and **Live Fork** appear on synced messages after the initial greeting; **Live Delete** is user-only, and the initial greeting is skipped because JanitorAI cannot match it safely. **Live Edit** uses SillyTavern's own editor and saves to JanitorAI when you confirm, targeting the exact synced JanitorAI message and matching alternative. **Live Delete** removes the user message and everything after it in JanitorAI and marks the affected sync entries failed while leaving SillyTavern messages unchanged. **Live Fork** forks the JanitorAI message into a new chat without changing stored sync records; run Sync Messages in the new chat before further live actions. All three require a synced message and show a warning without acting when it is not synced.
 - The **swipe arrows** move SillyTavern and the open JanitorAI chat between existing reply alternatives, or between alternate greetings on the initial greeting; **>** on the last SillyTavern swipe generates a new swipe like the menu **Swipe** action.
 - **Chat Management** needs JaniTavern open and signed in to JanitorAI for scans, cache refreshes, and chat sync; SillyTavern character markers still use the locally saved synced index while JaniTavern is closed. **Full scan** rereads owned public and private characters, favorites, and every character you have chatted with, updates the persistent synced cache, and lists all readable characters; **Quick scan** skips characters already in the cache and lists only new ones. A character found in more than one place is listed once with all of its sources. Non-owned characters can have some hidden prompt fields, and characters whose whole definition is hidden show **Definition Hidden** with a **?** note: their prompt fields and initial message stay empty, so fill them and add an initial message yourself after import. JanitorAI **Personality** becomes SillyTavern **Description**, JanitorAI **Bio** becomes the top of **Creator's Notes** above the default import note, and **Personality Summary** stays empty. Imported cards embed the JanitorAI character ID in `data.extensions.janitavern`; the character sidebar and character chat messages show a green check when synced with JaniTavern / JanitorAI and a red cross when not.
 - **Sync Messages** compares the open SillyTavern chat with the JanitorAI chat open in the JaniTavern window, and **Sync Chats** compares every SillyTavern chat of the character with all of that character's JanitorAI chats. The comparison is content-based and checks every swipe alternative: matching swipe text is synced, while messages that were edited or regenerated on one side, or messages that only exist in a local branch, are reported as failed instead of being copied anywhere. Failed messages keep a light purple cross so you can see exactly which messages need attention; editing to unmatched text or switching to an unmatched swipe hides the mark, while switching between matching swipe alternatives keeps it.

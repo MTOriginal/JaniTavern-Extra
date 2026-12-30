@@ -105,6 +105,7 @@ const state = {
     liveEditPendingId: null,
     liveEditContext: null,
     liveEditInFlight: 0,
+    liveActionInFlight: 0,
     liveEditRefreshTimer: null,
     swipeNavRetryTimer: null,
     swipeNavRetryCount: 0,
@@ -181,6 +182,7 @@ function loadSettings() {
     const chatSync = normalizeChatSyncRecords(stored.chatSync);
     const settings = {
         showOpenNewChat: stored.showOpenNewChat !== false,
+        showOpenChatPage: stored.showOpenChatPage !== false,
         showImportCurrentChat: stored.showImportCurrentChat !== false,
         showEnhance: stored.showEnhance !== false,
         showWrite: stored.showWrite !== false,
@@ -258,6 +260,7 @@ function updateButtonVisibility() {
     const row = document.getElementById('jt_extra_actions');
     const toggle = document.getElementById('jt_extra_toggle');
     const openNewChat = document.getElementById('jt_extra_open_new_chat');
+    const openChatPage = document.getElementById('jt_extra_open_chat_page');
     const importCurrentChat = document.getElementById('jt_extra_import_current_chat');
     const divider = document.getElementById('jt_extra_menu_divider');
     const enhance = document.getElementById('jt_extra_enhance');
@@ -265,22 +268,24 @@ function updateButtonVisibility() {
     const swipeAction = document.getElementById('jt_extra_swipe');
     const continueAction = document.getElementById('jt_extra_continue');
     updateLiveEditButton();
-    if (!row || !toggle || !openNewChat || !importCurrentChat || !divider
+    if (!row || !toggle || !openNewChat || !openChatPage || !importCurrentChat || !divider
         || !enhance || !write || !swipeAction || !continueAction) return;
 
     const showOpenNewChat = settings.showOpenNewChat !== false;
+    const showOpenChatPage = settings.showOpenChatPage !== false;
     const showImportCurrentChat = settings.showImportCurrentChat !== false;
     const showEnhance = settings.showEnhance !== false;
     const showWrite = settings.showWrite !== false;
     const showSwipe = settings.showSwipe !== false;
     const showContinue = settings.showContinue !== false;
     openNewChat.classList.toggle('jt-extra-hidden', !showOpenNewChat);
+    openChatPage.classList.toggle('jt-extra-hidden', !showOpenChatPage);
     importCurrentChat.classList.toggle('jt-extra-hidden', !showImportCurrentChat);
     enhance.classList.toggle('jt-extra-hidden', !showEnhance);
     write.classList.toggle('jt-extra-hidden', !showWrite);
     swipeAction.classList.toggle('jt-extra-hidden', !showSwipe);
     continueAction.classList.toggle('jt-extra-hidden', !showContinue);
-    const showChatManagement = showOpenNewChat || showImportCurrentChat;
+    const showChatManagement = showOpenNewChat || showOpenChatPage || showImportCurrentChat;
     const showActions = showEnhance || showWrite || showSwipe || showContinue;
     const showMenu = showChatManagement || showActions;
     divider.classList.toggle('jt-extra-hidden', !(showChatManagement && showActions));
@@ -305,6 +310,7 @@ function setBusy(busy) {
 function renderSettingsUI() {
     const settings = getStoredSettings();
     const openNewChatToggle = document.getElementById('jt_extra_show_open_new_chat');
+    const openChatPageToggle = document.getElementById('jt_extra_show_open_chat_page');
     const importCurrentChatToggle = document.getElementById('jt_extra_show_import_current_chat');
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
@@ -316,6 +322,7 @@ function renderSettingsUI() {
     const apiKeyInput = document.getElementById('jt_extra_api_key');
 
     if (openNewChatToggle) openNewChatToggle.checked = settings.showOpenNewChat !== false;
+    if (openChatPageToggle) openChatPageToggle.checked = settings.showOpenChatPage !== false;
     if (importCurrentChatToggle) importCurrentChatToggle.checked = settings.showImportCurrentChat !== false;
     if (enhanceToggle) enhanceToggle.checked = settings.showEnhance !== false;
     if (writeToggle) writeToggle.checked = settings.showWrite !== false;
@@ -697,6 +704,7 @@ function handleMaxTokensChange() {
 
 function bindSettingsEvents() {
     const openNewChatToggle = document.getElementById('jt_extra_show_open_new_chat');
+    const openChatPageToggle = document.getElementById('jt_extra_show_open_chat_page');
     const importCurrentChatToggle = document.getElementById('jt_extra_show_import_current_chat');
     const enhanceToggle = document.getElementById('jt_extra_show_enhance');
     const writeToggle = document.getElementById('jt_extra_show_write');
@@ -745,6 +753,13 @@ function bindSettingsEvents() {
     openNewChatToggle?.addEventListener('change', () => {
         const settings = getStoredSettings();
         settings.showOpenNewChat = openNewChatToggle.checked;
+        saveSettingsDebounced();
+        updateButtonVisibility();
+    });
+
+    openChatPageToggle?.addEventListener('change', () => {
+        const settings = getStoredSettings();
+        settings.showOpenChatPage = openChatPageToggle.checked;
         saveSettingsDebounced();
         updateButtonVisibility();
     });
@@ -846,6 +861,10 @@ function ensureActionRow() {
                 <i class="fa-solid fa-plus" aria-hidden="true"></i>
                 <span>Open New Chat</span>
             </button>
+            <button type="button" id="jt_extra_open_chat_page" class="jt-extra-menu-item" role="menuitem" title="Open this synced character's latest JanitorAI chat in the JaniTavern browser window">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>Open Chat Page</span>
+            </button>
             <button type="button" id="jt_extra_import_current_chat" class="jt-extra-menu-item" role="menuitem" title="Export the current JanitorAI chat and import it into SillyTavern">
                 <i class="fa-solid fa-file-import" aria-hidden="true"></i>
                 <span>Import Current Chat</span>
@@ -883,6 +902,10 @@ function ensureActionRow() {
     document.getElementById('jt_extra_open_new_chat')?.addEventListener('click', () => {
         setMenuOpen(false);
         handleOpenNewChatClick();
+    });
+    document.getElementById('jt_extra_open_chat_page')?.addEventListener('click', () => {
+        setMenuOpen(false);
+        handleOpenChatPageClick();
     });
     document.getElementById('jt_extra_import_current_chat')?.addEventListener('click', () => {
         setMenuOpen(false);
@@ -1103,6 +1126,15 @@ async function requestEdit(text, context = null) {
     if (Number.isInteger(context?.swipeId) && context.swipeId >= 0) {
         body.swipeId = context.swipeId;
     }
+    if (context?.chatId !== undefined && context?.chatId !== null && String(context.chatId).trim()) {
+        body.chatId = String(context.chatId).trim();
+    }
+    if (context?.messageId !== undefined && context?.messageId !== null && String(context.messageId).trim()) {
+        body.messageId = String(context.messageId).trim();
+    }
+    if (context?.role === 'user' || context?.role === 'assistant') {
+        body.role = context.role;
+    }
 
     try {
         let response;
@@ -1139,6 +1171,55 @@ async function requestEdit(text, context = null) {
                         ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
                         : `JaniTavern returned ${response.status}`);
             throw new Error(detail);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+async function requestMessageAction(path, body, label, timeoutMs = EDIT_TIMEOUT_MS) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}${path}`, {
+                method: 'POST',
+                headers: getBridgeHeaders({ 'content-type': 'application/json' }),
+                body: JSON.stringify(body ?? {}),
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new Error(`JaniTavern does not have the ${label} endpoint. Restart JaniTavern to load the new version.`);
+            }
+            const detail = payload?.error?.message
+                || (response.status === 401
+                    ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+                    : response.status === 403
+                        ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                        : `JaniTavern returned ${response.status}`);
+            throw new Error(detail);
+        }
+        if (!payload || typeof payload !== 'object') {
+            throw new Error(`JaniTavern returned an empty answer while ${label}.`);
         }
         return payload;
     } finally {
@@ -1593,6 +1674,7 @@ function setChatSyncRecord(characterKey, fileKey, record) {
     const stored = getStoredSettings();
     stored.chatSync = state.chatSync.records;
     saveSettingsDebounced();
+    scheduleLiveEditRefresh();
 }
 
 function getCurrentStChatContext() {
@@ -3884,6 +3966,70 @@ function getOpenNewChatBlockedReason() {
     return '';
 }
 
+function getOpenChatPageBlockedReason(context = getCurrentStChatContext()) {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Open Chat Page.';
+    }
+    if (!context) {
+        return 'Open a single SillyTavern character chat before using Open Chat Page.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Open Chat Page.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Open Chat Page.';
+    }
+    if (document.getElementById('curEditTextarea')) {
+        return 'Finish the SillyTavern edit before using Open Chat Page.';
+    }
+    const linked = findJanitorCharacterForContext(context);
+    if (!linked?.id) {
+        return `${context.name || 'The current SillyTavern character'} is not synced with a JanitorAI character. Import or sync the character in Chat Management first.`;
+    }
+    return '';
+}
+
+function handleOpenChatPageClick() {
+    if (state.busy) return;
+    const context = getCurrentStChatContext();
+    const blocked = getOpenChatPageBlockedReason(context);
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('warning', blocked);
+        return;
+    }
+    const linked = findJanitorCharacterForContext(context);
+    runOpenChatPage(context, linked);
+}
+
+async function runOpenChatPage(context, linked) {
+    if (state.busy || !context || !linked?.id) return;
+    setBusy(true);
+    setActionStatus('loading', `Opening ${context.name}'s latest JanitorAI chat...`);
+    try {
+        const result = await requestMessageAction(
+            '/jani/open-chat',
+            {
+                characterId: String(linked.id),
+                characterName: context.name || linked.name || '',
+            },
+            'Open Chat Page',
+            120000,
+        );
+        const chatId = result?.chatId ? String(result.chatId) : '';
+        const message = `Opened ${result?.characterName || context.name}'s latest JanitorAI chat${chatId ? ` (${chatId})` : ''}.`;
+        setActionStatus('ok', message);
+        notify('success', message);
+    } catch (error) {
+        const message = `Open Chat Page failed: ${formatError(error)}`;
+        setActionStatus('error', message);
+        notify('error', message);
+    } finally {
+        setBusy(false);
+    }
+}
+
 function getImportCurrentChatBlockedReason() {
     const customUrl = String(oai_settings?.custom_url || '').trim();
     if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
@@ -4618,80 +4764,268 @@ function getLatestCharacterMessage() {
     return { mesId, message };
 }
 
-function getLiveEditBlockedReason() {
+function getLiveMessageBlockedReason(mesId, actionLabel = 'Live Edit') {
     const customUrl = String(oai_settings?.custom_url || '').trim();
     if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
-        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Live Edit.';
+        return `Use the Custom (OpenAI-compatible) chat completion with JaniTavern's Base URL before using ${actionLabel}.`;
     }
     if (!Array.isArray(chat) || chat.length === 0) {
-        return 'Open a SillyTavern chat with a character reply before using Live Edit.';
+        return `Open a SillyTavern chat with a character reply before using ${actionLabel}.`;
     }
     if (isGenerating()) {
-        return 'Wait for SillyTavern to finish generating before using Live Edit.';
+        return `Wait for SillyTavern to finish generating before using ${actionLabel}.`;
     }
     if (swipeState !== SWIPE_STATE.NONE) {
-        return 'Wait for the current SillyTavern swipe to finish before using Live Edit.';
+        return `Wait for the current SillyTavern swipe to finish before using ${actionLabel}.`;
     }
     if (state.appSettingsLoaded && state.appSettings && state.appSettings.sendNewChat !== false) {
-        return 'Turn off "Start a new JanitorAI chat for every prompt" in JaniTavern settings before using Live Edit.';
+        return `Turn off "Start a new JanitorAI chat for every prompt" in JaniTavern settings before using ${actionLabel}.`;
     }
-    const lastId = chat.length - 1;
-    const lastMessage = chat[lastId];
-    if (!lastMessage || lastMessage.is_user) {
-        return 'Get a reply from the character before using Live Edit.';
+    const message = Number.isInteger(mesId) && Array.isArray(chat) ? chat[mesId] : null;
+    if (!message) {
+        return `Message #${Number.isInteger(mesId) ? mesId + 1 : '?'} is no longer in the SillyTavern chat.`;
     }
-    if (lastMessage.is_system) {
-        return 'The last SillyTavern message is not a character reply.';
+    if (getStMessageRole(message) === null) {
+        return `${actionLabel} does not work on system messages.`;
     }
-    if (lastId === 0) {
-        return 'JanitorAI cannot edit the first message. Send a message and use Live Edit on a later character reply.';
+    if (!Number.isInteger(mesId) || mesId <= 0) {
+        return `JanitorAI cannot safely match the initial greeting. Use ${actionLabel} on a later message.`;
     }
-    if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
-        return 'Scroll to the latest SillyTavern reply before using Live Edit.';
+    if (!document.querySelector(`#chat .mes[mesid="${mesId}"]`)) {
+        return `Scroll to that message in SillyTavern before using ${actionLabel}.`;
     }
     return '';
 }
 
-function createLiveEditBar() {
-    const bar = document.createElement('div');
-    bar.className = 'jt-extra-live-edit-bar';
+function getLiveMessageSyncTarget(mesId, context = getCurrentStChatContext()) {
+    const message = Array.isArray(chat) ? chat[mesId] : null;
+    const role = getStMessageRole(message);
+    if (!message || !role) {
+        return { ok: false, reason: 'This message cannot be used with live message actions.' };
+    }
+    if (!context) {
+        return { ok: false, reason: 'Open a single SillyTavern character chat before using live message actions.' };
+    }
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    if (!record || !record.messages || typeof record.messages !== 'object') {
+        return { ok: false, reason: 'This message is not synced with JanitorAI. Run Sync Messages in Chat Management first.' };
+    }
+    const entry = record.messages[String(mesId)];
+    if (!entry || entry.status !== 'synced') {
+        const detail = typeof entry?.reason === 'string' && entry.reason ? ` ${entry.reason}` : '';
+        return { ok: false, reason: `This message is not synced with JanitorAI.${detail} Run Sync Messages in Chat Management first.` };
+    }
+    const text = getStMessageText(message);
+    const hash = computeChatMessageHash(role, text);
+    const acceptedHashes = Array.isArray(entry.hashes) && entry.hashes.length > 0
+        ? entry.hashes
+        : (entry.hash ? [entry.hash] : []);
+    if (acceptedHashes.length > 0 && !acceptedHashes.includes(hash)) {
+        return { ok: false, reason: 'This message changed in SillyTavern after it was synced. Run Sync Messages in Chat Management again.' };
+    }
+    const chatId = record.janitorChatId !== undefined && record.janitorChatId !== null
+        ? String(record.janitorChatId).trim()
+        : '';
+    if (!chatId) {
+        return { ok: false, reason: 'The chat sync record has no JanitorAI chat id. Run Sync Messages in Chat Management again.' };
+    }
+    const primaryHash = typeof entry.hash === 'string' && entry.hash ? entry.hash : '';
+    const rawJanitorMessageId = entry.janitorMessageId !== undefined && entry.janitorMessageId !== null
+        ? String(entry.janitorMessageId).trim()
+        : '';
+    let messageId = rawJanitorMessageId || null;
+    if (primaryHash && primaryHash !== hash) messageId = null;
+    const swipeId = Number.isInteger(message?.swipe_id) && message.swipe_id >= 0 ? message.swipe_id : null;
+    return {
+        ok: true,
+        context,
+        record,
+        entry,
+        message,
+        role,
+        chatId,
+        messageId,
+        originalText: text,
+        swipeId,
+        hash,
+    };
+}
+
+function getMesIdFromActionEvent(event) {
+    const target = event?.currentTarget instanceof Element ? event.currentTarget : null;
+    const bar = target?.closest('.jt-extra-live-edit-bar') || null;
+    const raw = bar?.dataset.mesid ?? target?.dataset.mesid;
+    const mesId = Number(raw);
+    return Number.isInteger(mesId) && mesId >= 0 ? mesId : null;
+}
+
+function isMessageEditorOpenFor(mesId) {
+    const textarea = document.getElementById('curEditTextarea');
+    if (!textarea) return false;
+    const mes = textarea.closest('.mes');
+    if (!mes) return true;
+    return mes.getAttribute('mesid') === String(mesId);
+}
+
+function updateChatSyncEntryAfterEdit(mesId, characterKey, fileKey, janitorMessageId = null) {
+    if (!Number.isInteger(mesId) || !characterKey || !fileKey) return;
+    const record = getChatSyncRecord(characterKey, fileKey);
+    if (!record || !record.messages || typeof record.messages !== 'object') return;
+    const message = Array.isArray(chat) ? chat[mesId] : null;
+    const role = getStMessageRole(message);
+    if (!message || !role) return;
+    if (!normalizeChatMessageText(getStMessageText(message))) return;
+    const hash = computeChatMessageHash(role, getStMessageText(message));
+    const hashes = [...new Set(
+        getStMessageTexts(message).map((value) => computeChatMessageHash(role, value)),
+    )];
+    const previous = record.messages[String(mesId)] && typeof record.messages[String(mesId)] === 'object'
+        ? record.messages[String(mesId)]
+        : {};
+    const entry = { ...previous, status: 'synced', hash };
+    delete entry.reason;
+    if (hashes.length > 0) entry.hashes = hashes;
+    else delete entry.hashes;
+    if (janitorMessageId !== null && janitorMessageId !== undefined && String(janitorMessageId).trim()) {
+        entry.janitorMessageId = String(janitorMessageId).trim();
+    }
+    record.messages[String(mesId)] = entry;
+    record.updatedAt = new Date().toISOString();
+    setChatSyncRecord(characterKey, fileKey, record);
+    scheduleSyncMarkerRefresh();
+}
+
+function markMessagesUnsyncedFrom(mesId, reason) {
+    if (!Number.isInteger(mesId)) return;
+    const context = getCurrentStChatContext();
+    if (!context) return;
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    if (!record || !record.messages || typeof record.messages !== 'object') return;
+    let changed = false;
+    for (const [key, entry] of Object.entries(record.messages)) {
+        const id = Number(key);
+        if (!Number.isInteger(id) || id < mesId || !entry || typeof entry !== 'object') continue;
+        if (entry.status === 'failed' && entry.reason === reason) continue;
+        record.messages[key] = { status: 'failed', hash: '', reason };
+        changed = true;
+    }
+    if (!changed) return;
+    record.updatedAt = new Date().toISOString();
+    setChatSyncRecord(context.characterKey, context.fileKey, record);
+    scheduleSyncMarkerRefresh();
+}
+
+function createMessageActionButton({ action, className, iconClass, label, title, handler }) {
     const button = document.createElement('button');
     button.type = 'button';
-    button.id = 'jt_extra_live_edit';
-    button.className = 'jt-extra-live-edit-button';
-    button.title = 'Edit the latest SillyTavern reply and save it to JanitorAI when you confirm';
-    button.setAttribute('aria-label', 'Live Edit the latest SillyTavern reply');
-    button.innerHTML = '<i class="fa-solid fa-pen-to-square" aria-hidden="true"></i><span>Live Edit</span>';
-    button.addEventListener('click', handleLiveEditClick);
-    bar.appendChild(button);
+    button.className = `jt-extra-live-edit-button jt-extra-message-action-button ${className}`;
+    button.dataset.jtExtraAction = action;
+    button.title = title;
+    button.setAttribute('aria-label', title);
+    const icon = document.createElement('i');
+    icon.className = `fa-solid ${iconClass}`;
+    icon.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('span');
+    text.textContent = label;
+    button.append(icon, text);
+    button.addEventListener('click', handler);
+    return button;
+}
+
+function createLiveEditBar() {
+    const bar = document.createElement('div');
+    bar.className = 'jt-extra-live-edit-bar jt-extra-message-actions-bar';
+    bar.setAttribute('role', 'group');
+    bar.setAttribute('aria-label', 'JanitorAI live message actions');
+    bar.append(
+        createMessageActionButton({
+            action: 'edit',
+            className: 'jt-extra-action-edit',
+            iconClass: 'fa-pen-to-square',
+            label: 'Live Edit',
+            title: 'Edit this message in SillyTavern and save it to the synced JanitorAI message',
+            handler: handleLiveEditClick,
+        }),
+        createMessageActionButton({
+            action: 'delete',
+            className: 'jt-extra-action-delete',
+            iconClass: 'fa-trash-can',
+            label: 'Live Delete',
+            title: 'Delete this synced user message and everything after it in the JanitorAI chat',
+            handler: handleLiveDeleteClick,
+        }),
+        createMessageActionButton({
+            action: 'fork',
+            className: 'jt-extra-action-fork',
+            iconClass: 'fa-code-branch',
+            label: 'Live Fork',
+            title: 'Fork from this synced JanitorAI message into a new chat',
+            handler: handleLiveForkClick,
+        }),
+    );
     return bar;
 }
 
 function updateLiveEditButton() {
     const enabled = getStoredSettings().showLiveEdit !== false;
-    const latest = getLatestCharacterMessage();
-    const host = enabled && latest && latest.mesId > 0
-        ? document.querySelector(`#chat .mes[mesid="${latest.mesId}"] .mes_block`)
-        : null;
-    const bars = [...document.querySelectorAll('.jt-extra-live-edit-bar')];
-    let bar = host ? bars.find((el) => el.parentElement === host) || null : null;
-    for (const el of bars) {
-        if (el !== bar) el.remove();
+    const context = getCurrentStChatContext();
+    const activeBars = new Set();
+    const rows = [...document.querySelectorAll('#chat .mes')];
+    const busy = state.busy || state.liveEditInFlight > 0 || state.liveActionInFlight > 0;
+    for (const mesEl of rows) {
+        if (!(mesEl instanceof HTMLElement)) continue;
+        const rawId = mesEl.getAttribute('mesid');
+        const mesId = rawId === null || rawId === '' ? NaN : Number(rawId);
+        const message = Number.isInteger(mesId) && mesId >= 0 && Array.isArray(chat) ? chat[mesId] : null;
+        const role = getStMessageRole(message);
+        const host = mesEl.querySelector('.mes_block');
+        const eligible = enabled
+            && Number.isInteger(mesId)
+            && mesId > 0
+            && host
+            && role
+            && !mesEl.classList.contains('smallSysMes');
+        if (!eligible) {
+            host?.querySelector(':scope > .jt-extra-live-edit-bar')?.remove();
+            continue;
+        }
+        let bar = null;
+        for (const child of host.children) {
+            if (child.classList?.contains('jt-extra-live-edit-bar')) {
+                bar = child;
+                break;
+            }
+        }
+        if (!bar) {
+            bar = createLiveEditBar();
+            host.prepend(bar);
+        }
+        bar.dataset.mesid = String(mesId);
+        const editButton = bar.querySelector('[data-jt-extra-action="edit"]');
+        const deleteButton = bar.querySelector('[data-jt-extra-action="delete"]');
+        const forkButton = bar.querySelector('[data-jt-extra-action="fork"]');
+        if (editButton) {
+            editButton.classList.remove('jt-extra-hidden');
+            editButton.disabled = busy;
+            const editing = state.liveEditPendingId === mesId && isMessageEditorOpenFor(mesId);
+            editButton.classList.toggle('is-editing', editing);
+            editButton.setAttribute('aria-pressed', String(editing));
+        }
+        if (deleteButton) {
+            deleteButton.classList.toggle('jt-extra-hidden', role !== 'user');
+            deleteButton.disabled = busy;
+        }
+        if (forkButton) {
+            forkButton.classList.remove('jt-extra-hidden');
+            forkButton.disabled = busy;
+        }
+        const syncTarget = getLiveMessageSyncTarget(mesId, context);
+        bar.dataset.synced = syncTarget.ok ? 'true' : 'false';
+        bar.title = syncTarget.ok ? '' : syncTarget.reason;
+        activeBars.add(bar);
     }
-    if (!host) {
-        updateSwipeNavigation();
-        return;
-    }
-    if (!bar) {
-        bar = createLiveEditBar();
-        host.prepend(bar);
-    }
-    const button = bar.querySelector('.jt-extra-live-edit-button');
-    if (button) {
-        button.disabled = state.busy || state.liveEditInFlight > 0;
-        const editing = latest.mesId === state.liveEditPendingId && Boolean(document.getElementById('curEditTextarea'));
-        button.classList.toggle('is-editing', editing);
-        button.setAttribute('aria-pressed', String(editing));
+    for (const bar of document.querySelectorAll('.jt-extra-live-edit-bar')) {
+        if (!activeBars.has(bar)) bar.remove();
     }
     updateSwipeNavigation();
 }
@@ -4708,10 +5042,11 @@ async function handleLiveEditClick(event) {
     event?.preventDefault();
     event?.stopPropagation();
     if (state.busy) return;
-    const latest = getLatestCharacterMessage();
+    const targetId = getMesIdFromActionEvent(event);
+    if (targetId === null) return;
     const openEditor = document.getElementById('curEditTextarea');
     if (openEditor) {
-        if (latest && state.liveEditPendingId === latest.mesId) {
+        if (state.liveEditPendingId === targetId) {
             openEditor.focus();
             return;
         }
@@ -4720,28 +5055,37 @@ async function handleLiveEditClick(event) {
         notify('info', message);
         return;
     }
-    const blocked = getLiveEditBlockedReason();
+    const blocked = getLiveMessageBlockedReason(targetId, 'Live Edit');
     if (blocked) {
         setActionStatus('error', blocked);
         notify('info', blocked);
         return;
     }
-    if (!latest) return;
-    const targetId = latest.mesId;
-    const targetMessage = latest.message;
+    const target = getLiveMessageSyncTarget(targetId);
+    if (!target.ok) {
+        setActionStatus('error', target.reason);
+        notify('warning', target.reason);
+        return;
+    }
+    const targetMessage = chat[targetId];
     state.liveEditPendingId = targetId;
     state.liveEditContext = {
         mesId: targetId,
-        originalText: getStMessageText(targetMessage),
-        swipeId: Number.isInteger(targetMessage?.swipe_id) && targetMessage.swipe_id >= 0 ? targetMessage.swipe_id : null,
+        originalText: target.originalText,
+        swipeId: target.swipeId,
+        chatId: target.chatId,
+        messageId: target.messageId,
+        role: target.role,
+        hash: target.hash,
+        characterKey: target.context.characterKey,
+        fileKey: target.context.fileKey,
     };
     let opened = false;
     try {
         await messageEdit(targetId);
         opened = state.liveEditPendingId === targetId
-            && chat.length - 1 === targetId
             && chat[targetId] === targetMessage
-            && Boolean(document.getElementById('curEditTextarea'));
+            && isMessageEditorOpenFor(targetId);
     } catch (error) {
         const message = formatError(error);
         state.liveEditPendingId = null;
@@ -4753,7 +5097,7 @@ async function handleLiveEditClick(event) {
     if (!opened) {
         if (state.liveEditPendingId === targetId) state.liveEditPendingId = null;
         if (state.liveEditContext?.mesId === targetId) state.liveEditContext = null;
-        const message = 'SillyTavern did not open the editor for the latest reply. Try again.';
+        const message = 'SillyTavern did not open the editor for that message. Try again.';
         setActionStatus('error', message);
         notify('error', message);
         return;
@@ -4782,6 +5126,16 @@ async function syncLiveEditToJaniTavern(text, context = null) {
     setActionStatus('loading', 'Saving the edited message to JanitorAI...');
     try {
         const result = await requestEdit(editedText, context);
+        const mesId = context?.mesId !== undefined && context?.mesId !== null ? Number(context.mesId) : NaN;
+        if (Number.isInteger(mesId) && context?.characterKey && context?.fileKey) {
+            updateChatSyncEntryAfterEdit(
+                mesId,
+                context.characterKey,
+                context.fileKey,
+                result?.messageId ?? context.messageId ?? null,
+            );
+            scheduleLiveEditRefresh();
+        }
         const changed = result?.changed !== false;
         const message = changed
             ? 'Edited message saved in SillyTavern and JanitorAI.'
@@ -4794,6 +5148,123 @@ async function syncLiveEditToJaniTavern(text, context = null) {
         notify('error', message);
     } finally {
         state.liveEditInFlight = Math.max(0, state.liveEditInFlight - 1);
+        updateLiveEditButton();
+    }
+}
+
+async function handleLiveDeleteClick(event) {
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (state.busy) return;
+    const targetId = getMesIdFromActionEvent(event);
+    if (targetId === null) return;
+    if (document.getElementById('curEditTextarea')) {
+        const message = 'Finish or cancel the current SillyTavern edit before using Live Delete.';
+        setActionStatus('error', message);
+        notify('info', message);
+        return;
+    }
+    const message = Array.isArray(chat) ? chat[targetId] : null;
+    if (getStMessageRole(message) !== 'user') {
+        const text = 'Live Delete only works on user messages.';
+        setActionStatus('error', text);
+        notify('warning', text);
+        return;
+    }
+    const blocked = getLiveMessageBlockedReason(targetId, 'Live Delete');
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    const target = getLiveMessageSyncTarget(targetId);
+    if (!target.ok) {
+        setActionStatus('error', target.reason);
+        notify('warning', target.reason);
+        return;
+    }
+    if (state.liveActionInFlight > 0) return;
+    state.liveActionInFlight += 1;
+    updateLiveEditButton();
+    setActionStatus('loading', 'Deleting the synced user message in JanitorAI...');
+    try {
+        const body = {
+            chatId: target.chatId,
+            role: 'user',
+            originalText: target.originalText,
+        };
+        if (target.messageId) body.messageId = target.messageId;
+        const result = await requestMessageAction('/jani/delete', body, 'Live Delete', 90000);
+        markMessagesUnsyncedFrom(targetId, 'Deleted from JanitorAI by Live Delete.');
+        const removedCount = Number.isInteger(result?.removedCount) ? result.removedCount : 0;
+        const countText = removedCount > 1 ? ` (${removedCount} messages removed from JanitorAI)` : '';
+        const text = `Deleted the synced user message from JanitorAI${countText}. SillyTavern messages were not changed.`;
+        setActionStatus('ok', text);
+        notify('success', text);
+    } catch (error) {
+        const text = `Live Delete failed: ${formatError(error)}`;
+        setActionStatus('error', text);
+        notify('error', text);
+    } finally {
+        state.liveActionInFlight = Math.max(0, state.liveActionInFlight - 1);
+        updateLiveEditButton();
+    }
+}
+
+async function handleLiveForkClick(event) {
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (state.busy) return;
+    const targetId = getMesIdFromActionEvent(event);
+    if (targetId === null) return;
+    if (document.getElementById('curEditTextarea')) {
+        const message = 'Finish or cancel the current SillyTavern edit before using Live Fork.';
+        setActionStatus('error', message);
+        notify('info', message);
+        return;
+    }
+    const message = Array.isArray(chat) ? chat[targetId] : null;
+    if (!getStMessageRole(message)) {
+        const text = 'Live Fork does not work on system messages.';
+        setActionStatus('error', text);
+        notify('warning', text);
+        return;
+    }
+    const blocked = getLiveMessageBlockedReason(targetId, 'Live Fork');
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    const target = getLiveMessageSyncTarget(targetId);
+    if (!target.ok) {
+        setActionStatus('error', target.reason);
+        notify('warning', target.reason);
+        return;
+    }
+    if (state.liveActionInFlight > 0) return;
+    state.liveActionInFlight += 1;
+    updateLiveEditButton();
+    setActionStatus('loading', 'Forking the synced message into a new JanitorAI chat...');
+    try {
+        const body = {
+            chatId: target.chatId,
+            role: target.role,
+            originalText: target.originalText,
+        };
+        if (target.messageId) body.messageId = target.messageId;
+        const result = await requestMessageAction('/jani/fork', body, 'Live Fork', 90000);
+        const newChatId = result?.newChatId ? String(result.newChatId) : '';
+        const text = `Forked the synced message into a new JanitorAI chat${newChatId ? ` (${newChatId})` : ''}. Run Sync Messages in the new chat before using live message actions there.`;
+        setActionStatus('ok', text);
+        notify('success', text);
+        scheduleLiveEditRefresh();
+    } catch (error) {
+        const text = `Live Fork failed: ${formatError(error)}`;
+        setActionStatus('error', text);
+        notify('error', text);
+    } finally {
+        state.liveActionInFlight = Math.max(0, state.liveActionInFlight - 1);
         updateLiveEditButton();
     }
 }
