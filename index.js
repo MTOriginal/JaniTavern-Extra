@@ -7,6 +7,9 @@ import {
     chat,
     chat_metadata,
     characters,
+    deleteLastMessage,
+    deleteMessage,
+    deleteSwipe,
     doNewChat,
     eventSource,
     event_types,
@@ -18,6 +21,7 @@ import {
     messageEdit,
     name1,
     openCharacterChat,
+    saveChatConditional,
     saveSettingsDebounced,
     swipe,
     swipeState,
@@ -26,6 +30,8 @@ import {
 import { selected_group } from '../../../group-chats.js';
 import { OVERSWIPE_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from '../../../constants.js';
 import { oai_settings } from '../../../openai.js';
+import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from '../../../popup.js';
+import { branchChat } from '../../../bookmarks.js';
 
 const extensionName = 'JaniTavern-Extra';
 const TEMPERATURE_MIN = 0;
@@ -107,6 +113,13 @@ const state = {
     liveEditInFlight: 0,
     liveActionInFlight: 0,
     liveEditRefreshTimer: null,
+    emptyReplyCleanupTimer: null,
+    emptyReplyCleanupChain: Promise.resolve(),
+    emptyReplyCleanupArmed: false,
+    emptyReplyCleanupAttempts: 0,
+    emptyReplyCleanupBaseline: null,
+    generationType: null,
+    generationStopped: false,
     swipeNavRetryTimer: null,
     swipeNavRetryCount: 0,
     chatManagerOpen: false,
@@ -861,7 +874,7 @@ function ensureActionRow() {
                 <i class="fa-solid fa-plus" aria-hidden="true"></i>
                 <span>Open New Chat</span>
             </button>
-            <button type="button" id="jt_extra_open_chat_page" class="jt-extra-menu-item" role="menuitem" title="Open this synced character's latest JanitorAI chat in the JaniTavern browser window">
+            <button type="button" id="jt_extra_open_chat_page" class="jt-extra-menu-item" role="menuitem" title="Open this synced character's JanitorAI chat in the JaniTavern browser window, creating a new chat if none exists">
                 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
                 <span>Open Chat Page</span>
             </button>
@@ -1288,6 +1301,26 @@ function createElement(tag, className, text) {
 function truncateText(value, maxLength) {
     const text = String(value || '').replace(/\s+/g, ' ').trim();
     return text.length > maxLength ? `${text.slice(0, maxLength - 1).trimEnd()}…` : text;
+}
+
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#39;');
+}
+
+function isBlankReplyText(value) {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return text === '' || text === '...';
+}
+
+function isJaniTavernEndpoint() {
+    if (oai_settings?.chat_completion_source !== 'custom') return false;
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    return /^https?:\/\//i.test(customUrl);
 }
 
 function getCharacterInitial(name) {
@@ -4006,7 +4039,7 @@ function handleOpenChatPageClick() {
 async function runOpenChatPage(context, linked) {
     if (state.busy || !context || !linked?.id) return;
     setBusy(true);
-    setActionStatus('loading', `Opening ${context.name}'s latest JanitorAI chat...`);
+    setActionStatus('loading', `Opening ${context.name}'s JanitorAI chat...`);
     try {
         const result = await requestMessageAction(
             '/jani/open-chat',
@@ -4018,7 +4051,10 @@ async function runOpenChatPage(context, linked) {
             120000,
         );
         const chatId = result?.chatId ? String(result.chatId) : '';
-        const message = `Opened ${result?.characterName || context.name}'s latest JanitorAI chat${chatId ? ` (${chatId})` : ''}.`;
+        const characterName = result?.characterName || context.name;
+        const message = result?.created === true
+            ? `Created and opened a new JanitorAI chat for ${characterName}${chatId ? ` (${chatId})` : ''}.`
+            : `Opened ${characterName}'s latest JanitorAI chat${chatId ? ` (${chatId})` : ''}.`;
         setActionStatus('ok', message);
         notify('success', message);
     } catch (error) {
@@ -4380,6 +4416,12 @@ async function runSwipe() {
             || !Array.isArray(lastMessage.swipes)
             || lastMessage.swipes.length <= swipesBefore) {
             throw new Error('Swipe did not finish. Check the JaniTavern Console for errors.');
+        }
+        const activeSwipeId = Number.isInteger(lastMessage.swipe_id) && lastMessage.swipe_id >= 0
+            ? lastMessage.swipe_id
+            : lastMessage.swipes.length - 1;
+        if (isBlankReplyText(lastMessage.swipes[activeSwipeId])) {
+            throw new Error('Swipe did not return any text. Check the JaniTavern Console for errors.');
         }
         setActionStatus('ok', 'Swipe finished. Review the new reply.');
     } catch (error) {
@@ -4915,6 +4957,25 @@ function markMessagesUnsyncedFrom(mesId, reason) {
     scheduleSyncMarkerRefresh();
 }
 
+function removeMessagesSyncedFrom(mesId) {
+    if (!Number.isInteger(mesId) || mesId < 0) return;
+    const context = getCurrentStChatContext();
+    if (!context) return;
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    if (!record || !record.messages || typeof record.messages !== 'object') return;
+    let changed = false;
+    for (const key of Object.keys(record.messages)) {
+        const id = Number(key);
+        if (!Number.isInteger(id) || id < mesId) continue;
+        delete record.messages[key];
+        changed = true;
+    }
+    if (!changed) return;
+    record.updatedAt = new Date().toISOString();
+    setChatSyncRecord(context.characterKey, context.fileKey, record);
+    scheduleSyncMarkerRefresh();
+}
+
 function createMessageActionButton({ action, className, iconClass, label, title, handler }) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -4939,6 +5000,14 @@ function createLiveEditBar() {
     bar.setAttribute('aria-label', 'JanitorAI live message actions');
     bar.append(
         createMessageActionButton({
+            action: 'regenerate',
+            className: 'jt-extra-action-regenerate',
+            iconClass: 'fa-rotate-right',
+            label: 'Regenerate',
+            title: 'Regenerate a JanitorAI reply for this last user message',
+            handler: handleLiveRegenerateClick,
+        }),
+        createMessageActionButton({
             action: 'edit',
             className: 'jt-extra-action-edit',
             iconClass: 'fa-pen-to-square',
@@ -4951,7 +5020,7 @@ function createLiveEditBar() {
             className: 'jt-extra-action-delete',
             iconClass: 'fa-trash-can',
             label: 'Live Delete',
-            title: 'Delete this synced user message and everything after it in the JanitorAI chat',
+            title: 'Delete this user message and everything after it in both JanitorAI and SillyTavern',
             handler: handleLiveDeleteClick,
         }),
         createMessageActionButton({
@@ -4959,7 +5028,7 @@ function createLiveEditBar() {
             className: 'jt-extra-action-fork',
             iconClass: 'fa-code-branch',
             label: 'Live Fork',
-            title: 'Fork from this synced JanitorAI message into a new chat',
+            title: 'Fork from this message into new chats in both JanitorAI and SillyTavern',
             handler: handleLiveForkClick,
         }),
     );
@@ -4972,6 +5041,8 @@ function updateLiveEditButton() {
     const activeBars = new Set();
     const rows = [...document.querySelectorAll('#chat .mes')];
     const busy = state.busy || state.liveEditInFlight > 0 || state.liveActionInFlight > 0;
+    const lastChatId = Array.isArray(chat) && chat.length > 0 ? chat.length - 1 : -1;
+    const generating = isGenerating() || swipeState !== SWIPE_STATE.NONE;
     for (const mesEl of rows) {
         if (!(mesEl instanceof HTMLElement)) continue;
         const rawId = mesEl.getAttribute('mesid');
@@ -4979,12 +5050,15 @@ function updateLiveEditButton() {
         const message = Number.isInteger(mesId) && mesId >= 0 && Array.isArray(chat) ? chat[mesId] : null;
         const role = getStMessageRole(message);
         const host = mesEl.querySelector('.mes_block');
-        const eligible = enabled
+        const isTrailingUser = Number.isInteger(mesId) && mesId === lastChatId && role === 'user';
+        const showLiveActions = enabled
             && Number.isInteger(mesId)
             && mesId > 0
-            && host
+            && role !== null;
+        const eligible = host
             && role
-            && !mesEl.classList.contains('smallSysMes');
+            && !mesEl.classList.contains('smallSysMes')
+            && (showLiveActions || isTrailingUser);
         if (!eligible) {
             host?.querySelector(':scope > .jt-extra-live-edit-bar')?.remove();
             continue;
@@ -5001,22 +5075,27 @@ function updateLiveEditButton() {
             host.prepend(bar);
         }
         bar.dataset.mesid = String(mesId);
+        const regenerateButton = bar.querySelector('[data-jt-extra-action="regenerate"]');
         const editButton = bar.querySelector('[data-jt-extra-action="edit"]');
         const deleteButton = bar.querySelector('[data-jt-extra-action="delete"]');
         const forkButton = bar.querySelector('[data-jt-extra-action="fork"]');
+        if (regenerateButton) {
+            regenerateButton.classList.toggle('jt-extra-hidden', !isTrailingUser);
+            regenerateButton.disabled = busy || generating;
+        }
         if (editButton) {
-            editButton.classList.remove('jt-extra-hidden');
+            editButton.classList.toggle('jt-extra-hidden', !showLiveActions);
             editButton.disabled = busy;
             const editing = state.liveEditPendingId === mesId && isMessageEditorOpenFor(mesId);
             editButton.classList.toggle('is-editing', editing);
             editButton.setAttribute('aria-pressed', String(editing));
         }
         if (deleteButton) {
-            deleteButton.classList.toggle('jt-extra-hidden', role !== 'user');
+            deleteButton.classList.toggle('jt-extra-hidden', !showLiveActions || role !== 'user');
             deleteButton.disabled = busy;
         }
         if (forkButton) {
-            forkButton.classList.remove('jt-extra-hidden');
+            forkButton.classList.toggle('jt-extra-hidden', !showLiveActions);
             forkButton.disabled = busy;
         }
         const syncTarget = getLiveMessageSyncTarget(mesId, context);
@@ -5152,6 +5231,133 @@ async function syncLiveEditToJaniTavern(text, context = null) {
     }
 }
 
+function getTrailingUserRegenerateBlockedReason(targetId = null) {
+    const customUrl = String(oai_settings?.custom_url || '').trim();
+    if (oai_settings?.chat_completion_source !== 'custom' || !/^https?:\/\//i.test(customUrl)) {
+        return 'Use the Custom (OpenAI-compatible) chat completion with JaniTavern\'s Base URL before using Regenerate.';
+    }
+    if (!Array.isArray(chat) || chat.length === 0) {
+        return 'Open a SillyTavern chat with a user message before using Regenerate.';
+    }
+    if (isGenerating()) {
+        return 'Wait for SillyTavern to finish generating before using Regenerate.';
+    }
+    if (swipeState !== SWIPE_STATE.NONE) {
+        return 'Wait for the current SillyTavern swipe to finish before using Regenerate.';
+    }
+    if (document.getElementById('curEditTextarea')) {
+        return 'Finish the SillyTavern edit before using Regenerate.';
+    }
+    if (selected_group) {
+        return 'Regenerate does not work in group chats.';
+    }
+    if (state.appSettingsLoaded && state.appSettings && state.appSettings.sendNewChat !== false) {
+        return 'Turn off "Start a new JanitorAI chat for every prompt" in JaniTavern settings before using Regenerate.';
+    }
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    if (!lastMessage || !lastMessage.is_user) {
+        return 'Regenerate only works when the last SillyTavern message is a user message with no reply after it.';
+    }
+    if (Number.isInteger(targetId) && targetId !== lastId) {
+        return 'The SillyTavern chat changed. Try Regenerate on the last user message again.';
+    }
+    if (!document.querySelector(`#chat .mes[mesid="${lastId}"]`)) {
+        return 'Scroll to the last SillyTavern message before using Regenerate.';
+    }
+    return '';
+}
+
+function handleLiveRegenerateClick(event) {
+    event?.preventDefault();
+    event?.stopPropagation();
+    if (state.busy) return;
+    const targetId = getMesIdFromActionEvent(event);
+    if (targetId === null) return;
+    const blocked = getTrailingUserRegenerateBlockedReason(targetId);
+    if (blocked) {
+        setActionStatus('error', blocked);
+        notify('info', blocked);
+        return;
+    }
+    runLiveRegenerate(targetId);
+}
+
+async function runLiveRegenerate(targetId) {
+    if (state.busy) return;
+    const lastId = chat.length - 1;
+    const lastMessage = chat[lastId];
+    if (targetId !== lastId || !lastMessage?.is_user) return;
+    const baselineLength = chat.length;
+    setBusy(true);
+    setActionStatus('loading', 'Asking JaniTavern to regenerate a reply for the last user message...');
+    let armed = false;
+
+    try {
+        await requestRegenerate(false);
+        armed = true;
+
+        const blocked = getTrailingUserRegenerateBlockedReason(targetId);
+        if (blocked || chat.length !== baselineLength || chat[lastId] !== lastMessage) {
+            throw new Error(blocked || 'The SillyTavern chat changed while waiting for JaniTavern. Try Regenerate again.');
+        }
+
+        await Generate('regenerate');
+        if (chat[lastId] !== lastMessage || chat.length <= baselineLength) {
+            throw new Error('Regenerate did not add a new reply. Check the JaniTavern Console for errors.');
+        }
+        const reply = chat[chat.length - 1];
+        if (!reply || reply.is_user || reply.is_system) {
+            throw new Error('Regenerate did not add a character reply. Check the JaniTavern Console for errors.');
+        }
+        if (isBlankReplyText(getStMessageText(reply))) {
+            throw new Error('Regenerate did not return any text. Check the JaniTavern Console for errors.');
+        }
+        setActionStatus('ok', 'Regenerate finished. Review the new reply.');
+    } catch (error) {
+        const message = formatError(error);
+        setActionStatus('error', `Regenerate failed: ${message}`);
+        notify('error', `Regenerate failed: ${message}`);
+    } finally {
+        if (armed) await cancelRegenerate();
+        setBusy(false);
+    }
+}
+
+function confirmLiveMessageAction({ title, lines, okButton }) {
+    const content = `<h3>${escapeHtml(title)}</h3>${lines.map((line) => `<p>${line}</p>`).join('')}`;
+    return callGenericPopup(content, POPUP_TYPE.CONFIRM, '', {
+        okButton,
+        cancelButton: 'Cancel',
+    }).then((result) => result === true || result === POPUP_RESULT.AFFIRMATIVE);
+}
+
+function getLiveMessagePreview(target) {
+    return escapeHtml(truncateText(target.originalText, 160) || '(empty message)');
+}
+
+async function deleteSillyTavernMessagesFrom(mesId) {
+    if (!Array.isArray(chat) || !Number.isInteger(mesId) || mesId < 0 || mesId >= chat.length) {
+        throw new Error('The target message is no longer in the SillyTavern chat.');
+    }
+    const removedCount = chat.length - mesId;
+    let guard = removedCount + 8;
+    while (chat.length > mesId) {
+        if (guard-- <= 0) throw new Error('SillyTavern did not finish removing the matching messages.');
+        const targetIndex = chat.length - 1;
+        const beforeLength = chat.length;
+        await deleteMessage(targetIndex, undefined, false, true);
+        if (chat.length >= beforeLength) {
+            throw new Error(`SillyTavern did not remove message #${targetIndex + 1}.`);
+        }
+    }
+    if (chat.length !== mesId) {
+        throw new Error('SillyTavern did not remove every message from the target onward.');
+    }
+    await saveChatConditional();
+    return removedCount;
+}
+
 async function handleLiveDeleteClick(event) {
     event?.preventDefault();
     event?.stopPropagation();
@@ -5186,8 +5392,40 @@ async function handleLiveDeleteClick(event) {
     if (state.liveActionInFlight > 0) return;
     state.liveActionInFlight += 1;
     updateLiveEditButton();
-    setActionStatus('loading', 'Deleting the synced user message in JanitorAI...');
     try {
+        const afterCount = Math.max(0, (Array.isArray(chat) ? chat.length : targetId + 1) - targetId - 1);
+        const stLine = afterCount > 0
+            ? `SillyTavern will remove message #${targetId + 1} and the ${afterCount} message${afterCount === 1 ? '' : 's'} after it.`
+            : `SillyTavern will remove message #${targetId + 1}.`;
+        let confirmed = false;
+        try {
+            confirmed = await confirmLiveMessageAction({
+                title: 'Live Delete',
+                lines: [
+                    'Delete this user message and everything after it in both JanitorAI and SillyTavern?',
+                    `<strong>User message:</strong> ${getLiveMessagePreview(target)}`,
+                    `JanitorAI will remove the synced message and every message after it. ${stLine} This cannot be undone.`,
+                ],
+                okButton: 'Delete Both',
+            });
+        } catch (error) {
+            throw new Error(`Could not show the confirmation popup: ${formatError(error)}`);
+        }
+        if (!confirmed) {
+            setActionStatus('', 'Live Delete cancelled.');
+            return;
+        }
+        const freshBlocked = getLiveMessageBlockedReason(targetId, 'Live Delete');
+        if (freshBlocked) throw new Error(freshBlocked);
+        const fresh = getLiveMessageSyncTarget(targetId);
+        if (!fresh.ok
+            || fresh.message !== target.message
+            || fresh.chatId !== target.chatId
+            || fresh.hash !== target.hash
+            || fresh.messageId !== target.messageId) {
+            throw new Error('The SillyTavern chat changed while waiting for confirmation. Try Live Delete again.');
+        }
+        setActionStatus('loading', 'Deleting the synced user message and everything after it in JanitorAI and SillyTavern...');
         const body = {
             chatId: target.chatId,
             role: 'user',
@@ -5195,12 +5433,19 @@ async function handleLiveDeleteClick(event) {
         };
         if (target.messageId) body.messageId = target.messageId;
         const result = await requestMessageAction('/jani/delete', body, 'Live Delete', 90000);
-        markMessagesUnsyncedFrom(targetId, 'Deleted from JanitorAI by Live Delete.');
-        const removedCount = Number.isInteger(result?.removedCount) ? result.removedCount : 0;
-        const countText = removedCount > 1 ? ` (${removedCount} messages removed from JanitorAI)` : '';
-        const text = `Deleted the synced user message from JanitorAI${countText}. SillyTavern messages were not changed.`;
-        setActionStatus('ok', text);
-        notify('success', text);
+        try {
+            const removedFromSt = await deleteSillyTavernMessagesFrom(targetId);
+            removeMessagesSyncedFrom(targetId);
+            const removedFromJanitor = Number.isInteger(result?.removedCount) ? result.removedCount : 0;
+            const text = `Deleted the synced user message and everything after it in both chats (${removedFromJanitor} removed from JanitorAI, ${removedFromSt} removed from SillyTavern).`;
+            setActionStatus('ok', text);
+            notify('success', text);
+        } catch (stError) {
+            markMessagesUnsyncedFrom(targetId, 'Deleted from JanitorAI by Live Delete.');
+            const text = `Deleted the synced user message from JanitorAI, but SillyTavern could not remove the matching messages: ${formatError(stError)}`;
+            setActionStatus('error', text);
+            notify('error', text);
+        }
     } catch (error) {
         const text = `Live Delete failed: ${formatError(error)}`;
         setActionStatus('error', text);
@@ -5221,6 +5466,12 @@ async function handleLiveForkClick(event) {
         const message = 'Finish or cancel the current SillyTavern edit before using Live Fork.';
         setActionStatus('error', message);
         notify('info', message);
+        return;
+    }
+    if (selected_group) {
+        const text = 'Live Fork does not work in group chats.';
+        setActionStatus('error', text);
+        notify('warning', text);
         return;
     }
     const message = Array.isArray(chat) ? chat[targetId] : null;
@@ -5245,8 +5496,41 @@ async function handleLiveForkClick(event) {
     if (state.liveActionInFlight > 0) return;
     state.liveActionInFlight += 1;
     updateLiveEditButton();
-    setActionStatus('loading', 'Forking the synced message into a new JanitorAI chat...');
     try {
+        const swipeCount = Array.isArray(target.message?.swipes) ? target.message.swipes.length : 0;
+        const swipeLine = swipeCount > 1 && Number.isInteger(target.swipeId)
+            ? ` SillyTavern will preserve the selected swipe (${target.swipeId + 1}/${swipeCount}).`
+            : '';
+        let confirmed = false;
+        try {
+            confirmed = await confirmLiveMessageAction({
+                title: 'Live Fork',
+                lines: [
+                    'Fork this message into a new chat in both JanitorAI and SillyTavern?',
+                    `<strong>Message:</strong> ${getLiveMessagePreview(target)}`,
+                    `JanitorAI will create a forked chat from this message. SillyTavern will create and open a branch containing this message and all earlier messages.${swipeLine} This cannot be undone.`,
+                ],
+                okButton: 'Fork Both',
+            });
+        } catch (error) {
+            throw new Error(`Could not show the confirmation popup: ${formatError(error)}`);
+        }
+        if (!confirmed) {
+            setActionStatus('', 'Live Fork cancelled.');
+            return;
+        }
+        const freshBlocked = getLiveMessageBlockedReason(targetId, 'Live Fork');
+        if (freshBlocked) throw new Error(freshBlocked);
+        const fresh = getLiveMessageSyncTarget(targetId);
+        if (!fresh.ok
+            || fresh.message !== target.message
+            || fresh.chatId !== target.chatId
+            || fresh.hash !== target.hash
+            || fresh.messageId !== target.messageId
+            || fresh.swipeId !== target.swipeId) {
+            throw new Error('The SillyTavern chat changed while waiting for confirmation. Try Live Fork again.');
+        }
+        setActionStatus('loading', 'Forking the synced message into a new JanitorAI chat and a SillyTavern branch...');
         const body = {
             chatId: target.chatId,
             role: target.role,
@@ -5255,7 +5539,26 @@ async function handleLiveForkClick(event) {
         if (target.messageId) body.messageId = target.messageId;
         const result = await requestMessageAction('/jani/fork', body, 'Live Fork', 90000);
         const newChatId = result?.newChatId ? String(result.newChatId) : '';
-        const text = `Forked the synced message into a new JanitorAI chat${newChatId ? ` (${newChatId})` : ''}. Run Sync Messages in the new chat before using live message actions there.`;
+        let branchFile = null;
+        let branchError = null;
+        try {
+            const branchSwipeId = Array.isArray(target.message?.swipes)
+                && Number.isInteger(target.swipeId)
+                ? target.swipeId
+                : null;
+            branchFile = await branchChat(targetId, { swipeId: branchSwipeId });
+        } catch (error) {
+            branchError = error;
+        }
+        if (!branchFile) {
+            const reason = branchError ? formatError(branchError) : 'SillyTavern did not create a branch.';
+            const text = `Forked the synced message into a new JanitorAI chat${newChatId ? ` (${newChatId})` : ''}, but SillyTavern could not create the branch: ${reason}`;
+            setActionStatus('error', text);
+            notify('error', text);
+            scheduleLiveEditRefresh();
+            return;
+        }
+        const text = `Forked the synced message into a new JanitorAI chat${newChatId ? ` (${newChatId})` : ''} and created a SillyTavern branch (${branchFile}). Run Sync Messages in the new chats before using live message actions there.`;
         setActionStatus('ok', text);
         notify('success', text);
         scheduleLiveEditRefresh();
@@ -5267,6 +5570,191 @@ async function handleLiveForkClick(event) {
         state.liveActionInFlight = Math.max(0, state.liveActionInFlight - 1);
         updateLiveEditButton();
     }
+}
+
+const EMPTY_REPLY_CLEANUP_TYPES = ['normal', 'regenerate', 'swipe', 'continue'];
+const EMPTY_REPLY_CLEANUP_DELAY_MS = 140;
+const EMPTY_REPLY_CLEANUP_MAX_WAIT_ATTEMPTS = 36000;
+
+function clearEmptyReplyCleanupTimer() {
+    if (state.emptyReplyCleanupTimer !== null) {
+        window.clearTimeout(state.emptyReplyCleanupTimer);
+        state.emptyReplyCleanupTimer = null;
+    }
+}
+
+function cancelEmptyReplyCleanup() {
+    clearEmptyReplyCleanupTimer();
+    state.emptyReplyCleanupArmed = false;
+    state.emptyReplyCleanupAttempts = 0;
+    state.emptyReplyCleanupBaseline = null;
+    state.generationType = null;
+    state.generationStopped = false;
+}
+
+function getCleanupMessageActiveText(message) {
+    if (!message || typeof message !== 'object') return '';
+    const swipeId = Number(message.swipe_id);
+    if (Number.isInteger(swipeId)
+        && swipeId >= 0
+        && Array.isArray(message.swipes)
+        && typeof message.swipes[swipeId] === 'string') {
+        return message.swipes[swipeId];
+    }
+    return getStMessageText(message);
+}
+
+function hasMeaningfulMessagePayload(message) {
+    if (!message || typeof message !== 'object') return true;
+    if (message.extra?.isSmallSys) return true;
+    const extra = message.extra && typeof message.extra === 'object' ? message.extra : {};
+    if (typeof extra.reasoning === 'string' && extra.reasoning.trim()) return true;
+    if (Array.isArray(extra.tool_invocations) && extra.tool_invocations.length > 0) return true;
+    if (Array.isArray(extra.swipe_tool_calls) && extra.swipe_tool_calls.length > 0) return true;
+    if (Array.isArray(extra.media) && extra.media.length > 0) return true;
+    if (Array.isArray(extra.files) && extra.files.length > 0) return true;
+    if (extra.inline_image === true || (typeof extra.inline_image === 'string' && extra.inline_image)) return true;
+    if (extra.image) return true;
+    return false;
+}
+
+function isBlankFailedCharacterMessage(message) {
+    if (!message || typeof message !== 'object') return false;
+    if (message.is_user || message.is_system) return false;
+    if (message.extra?.isSmallSys) return false;
+    if (!isBlankReplyText(getCleanupMessageActiveText(message))) return false;
+    return !hasMeaningfulMessagePayload(message);
+}
+
+function scheduleEmptyReplyCleanup(delayMs = EMPTY_REPLY_CLEANUP_DELAY_MS) {
+    if (!state.emptyReplyCleanupArmed) return;
+    clearEmptyReplyCleanupTimer();
+    state.emptyReplyCleanupTimer = window.setTimeout(() => {
+        state.emptyReplyCleanupTimer = null;
+        state.emptyReplyCleanupChain = state.emptyReplyCleanupChain
+            .then(() => runEmptyReplyCleanup())
+            .catch((error) => {
+                console.warn(`[${extensionName}] Empty reply cleanup failed.`, error);
+            });
+    }, delayMs);
+}
+
+async function runEmptyReplyCleanup() {
+    if (!state.emptyReplyCleanupArmed) return;
+    const baseline = state.emptyReplyCleanupBaseline;
+    if (!baseline) {
+        cancelEmptyReplyCleanup();
+        return;
+    }
+    const busy = isGenerating()
+        || swipeState !== SWIPE_STATE.NONE
+        || document.body.dataset.generating === 'true'
+        || state.busy;
+    if (busy) {
+        if (state.emptyReplyCleanupAttempts >= EMPTY_REPLY_CLEANUP_MAX_WAIT_ATTEMPTS) {
+            cancelEmptyReplyCleanup();
+            return;
+        }
+        state.emptyReplyCleanupAttempts += 1;
+        scheduleEmptyReplyCleanup();
+        return;
+    }
+
+    state.emptyReplyCleanupArmed = false;
+    state.emptyReplyCleanupBaseline = null;
+    state.emptyReplyCleanupAttempts = 0;
+    const type = baseline.type;
+    if (!Array.isArray(chat) || chat.length === 0) return;
+    const victim = chat[chat.length - 1];
+    if (!victim || victim.is_user || victim.is_system || victim.extra?.isSmallSys) return;
+    if (baseline.context && !isSameCleanupChatContext(baseline.context)) return;
+
+    if (type === 'swipe') {
+        const mesId = chat.length - 1;
+        if (!baseline.lastMessage || victim !== baseline.lastMessage) return;
+        const swipeId = Number(victim.swipe_id);
+        const swipes = Array.isArray(victim.swipes) ? victim.swipes : [];
+        if (!Number.isInteger(swipeId) || swipeId < 0 || swipeId >= swipes.length) return;
+        if (swipeId < baseline.swipeCount) return;
+        if (swipes.length <= 1) return;
+        if (!isBlankFailedCharacterMessage(victim)) return;
+        const swipeText = victim.swipes[swipeId];
+        if (!isBlankReplyText(swipeText)) return;
+        await deleteSwipe(swipeId, mesId);
+        return;
+    }
+
+    if (type === 'continue') {
+        if (!baseline.lastWasBlank || victim !== baseline.lastMessage) return;
+        if (!isBlankFailedCharacterMessage(victim)) return;
+        await deleteLastMessage();
+        await saveChatConditional();
+        return;
+    }
+
+    const baselineMessages = Array.isArray(baseline.messages) ? baseline.messages : [];
+    if (baselineMessages.includes(victim)) return;
+    if (!isBlankFailedCharacterMessage(victim)) return;
+    await deleteLastMessage();
+    await saveChatConditional();
+}
+
+function isSameCleanupChatContext(context) {
+    try {
+        if (Number(this_chid) !== context.chid) return false;
+        if (String(selected_group || '') !== String(context.selectedGroup || '')) return false;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function handleEmptyReplyGenerationStarted(type, _options, dryRun) {
+    if (dryRun) return;
+    const normalizedType = typeof type === 'string' && type ? type : 'normal';
+    if (!EMPTY_REPLY_CLEANUP_TYPES.includes(normalizedType)) return;
+    clearEmptyReplyCleanupTimer();
+    state.emptyReplyCleanupArmed = false;
+    state.emptyReplyCleanupBaseline = null;
+    state.emptyReplyCleanupAttempts = 0;
+    state.generationType = normalizedType;
+    state.generationStopped = false;
+    if (!isJaniTavernEndpoint() || selected_group) return;
+    const messages = Array.isArray(chat) ? chat.slice() : [];
+    const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null;
+    state.emptyReplyCleanupBaseline = {
+        type: normalizedType,
+        chid: Number(this_chid),
+        selectedGroup: selected_group || '',
+        context: {
+            chid: Number(this_chid),
+            selectedGroup: selected_group || '',
+        },
+        messages,
+        lastMessage,
+        swipeCount: Array.isArray(lastMessage?.swipes) ? lastMessage.swipes.length : 0,
+        lastWasBlank: lastMessage ? isBlankReplyText(getCleanupMessageActiveText(lastMessage)) : false,
+    };
+    state.emptyReplyCleanupArmed = true;
+}
+
+function handleEmptyReplyGenerationEnded() {
+    if (state.generationStopped) state.generationStopped = false;
+    scheduleEmptyReplyCleanup();
+}
+
+function bindEmptyReplyCleanupEvents() {
+    eventSource.on(event_types.GENERATION_STARTED, handleEmptyReplyGenerationStarted);
+    eventSource.on(event_types.GENERATION_ENDED, handleEmptyReplyGenerationEnded);
+    eventSource.on(event_types.GENERATION_STOPPED, () => {
+        state.generationStopped = true;
+        scheduleEmptyReplyCleanup();
+    });
+    for (const name of [event_types.MESSAGE_RECEIVED, event_types.CHARACTER_MESSAGE_RENDERED]) {
+        if (!name) continue;
+        eventSource.on(name, () => scheduleEmptyReplyCleanup());
+    }
+    eventSource.on(event_types.CHAT_CHANGED, () => cancelEmptyReplyCleanup());
 }
 
 function bindLiveEditEvents() {
@@ -5358,6 +5846,7 @@ jQuery(async () => {
     ensureActionRow();
     bindSillyTavernSettingEvents();
     bindLiveEditEvents();
+    bindEmptyReplyCleanupEvents();
     applyGenerationSettingsToSt();
     renderSettingsUI();
     updateButtonVisibility();

@@ -7,6 +7,53 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.115 - 2027-01-01
+--------------------
+Added
+- Regenerate button on the last user message whenever no character reply
+  follows it, including after a failed or empty JanitorAI reply. It arms
+  POST /jani/regenerate, runs SillyTavern's regenerate flow on the trailing
+  user message, and lets JaniTavern click JanitorAI's regenerate control under
+  that user message. It requires open-chat mode, the Custom (OpenAI-compatible)
+  endpoint, and a non-group chat.
+- Confirmation popups before Live Delete and Live Fork. Cancel leaves both apps
+  unchanged; confirming runs the action in JanitorAI and SillyTavern together.
+- Live Delete now deletes the target user message and everything after it in
+  both JanitorAI and SillyTavern. Successful deletes remove the affected sync
+  records and message bars/markers; if JanitorAI succeeds but SillyTavern cannot
+  remove the messages, the remaining entries are marked failed with the Live
+  Delete reason.
+- Live Fork now creates a SillyTavern branch containing the target message and
+  all earlier history, preserves the selected swipe, and opens the new branch
+  after forking the message into a new JanitorAI chat. The success message
+  names both the new JanitorAI chat and the SillyTavern branch.
+- Open Chat Page now creates and opens a new JanitorAI chat when the synced
+  character has no JanitorAI chats instead of failing. The status and Console
+  distinguish a newly created chat from an existing latest chat.
+- Automatic cleanup of blank or "..." character messages left after a failed,
+  empty, or stopped SillyTavern generation from JaniTavern: normal replies,
+  Regenerate, Swipe, and Continue are covered for streaming errors, stop,
+  non-streaming failures, and blank streamed responses. Existing reply text and
+  prior swipes are preserved, so Regenerate can retry cleanly.
+
+Changed
+- Live Delete and Live Fork now act on both JanitorAI and SillyTavern instead
+  of only JanitorAI. Live Fork no longer leaves the SillyTavern chat untouched.
+- The JTavern menu and Live message actions settings now list Regenerate and
+  explain the dual-app Live Delete and Live Fork behavior and Open Chat Page
+  auto-creation.
+- README documents Regenerate, empty-reply cleanup, dual-app Live Delete and
+  Live Fork, Open Chat Page auto-creation, and the updated endpoint behavior.
+
+Fixed
+- Failed, stopped, or empty JanitorAI generations no longer leave an empty or
+  "..." character message in SillyTavern.
+- Swipe with a blank response no longer leaves a blank swipe alternative or
+  deletes valid earlier swipes.
+- Continue with a blank response no longer deletes or clears the existing reply.
+
+--------------------------------------------------------------------------------
+
 0.1.114 - 2026-12-30
 --------------------
 Added
