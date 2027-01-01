@@ -7,6 +7,43 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.116 - 2027-01-02
+--------------------
+Added
+- Persona Management tab in Chat Management, alongside Character Management and
+  Chat Management. Sync Personas loads your JanitorAI personas through
+  GET /jani/personas and shows each persona's image, name, and description.
+  Select any personas and use Import selected to upload their image and create
+  them in SillyTavern as linked personas.
+- Persona sync now remembers which JanitorAI persona belongs to each linked
+  SillyTavern chat and pushes the current SillyTavern persona to JaniTavern's
+  POST /jani/personas/select on startup, chat switches, persona changes, and
+  before Open New Chat, Open Chat Page, and Import Current Chat. Returning to a
+  SillyTavern chat restores its persona even when SillyTavern auto-selected its
+  default persona for that chat, and JaniTavern uses the matching persona for
+  new JanitorAI chats and for chats opened from SillyTavern.
+- Sync results and auto-selection state persist across reloads under the
+  extension's personaSync setting.
+
+Changed
+- Live Delete now asks one simple confirmation question,
+  "Are you sure you want to delete this message?", with Delete and Cancel
+  buttons instead of the long explanation.
+- Live Fork now runs immediately without a confirmation popup.
+- Live Delete and Live Fork now scroll the matching JanitorAI message into
+  view and hover it before looking for its controls, retrying until the Delete
+  or More actions controls appear.
+- The JTavern menu and Live message action help text now match the simplified
+  confirmations and the new Persona Management tab.
+
+Fixed
+- Live Delete and Live Fork no longer fail when the target JanitorAI message or
+  its hover controls are outside the visible scroll area.
+- Synced chat records now store janitorPersonaId from the JanitorAI transcript
+  so the persona used by a chat can be restored automatically.
+
+--------------------------------------------------------------------------------
+
 0.1.115 - 2027-01-01
 --------------------
 Added

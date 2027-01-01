@@ -32,6 +32,8 @@ import { OVERSWIPE_BEHAVIOR, SWIPE_DIRECTION, SWIPE_SOURCE, SWIPE_STATE } from '
 import { oai_settings } from '../../../openai.js';
 import { POPUP_RESULT, POPUP_TYPE, callGenericPopup } from '../../../popup.js';
 import { branchChat } from '../../../bookmarks.js';
+import { getUserAvatars, initPersona, setUserAvatar, user_avatar } from '../../../personas.js';
+import { power_user } from '../../../power-user.js';
 
 const extensionName = 'JaniTavern-Extra';
 const TEMPERATURE_MIN = 0;
@@ -161,7 +163,23 @@ const state = {
         statusTone: '',
         details: '',
     },
+    personaSync: {
+        personas: [],
+        links: {},
+        chatPersonas: {},
+        selected: new Set(),
+        importResults: {},
+        lastSyncAt: null,
+        busy: false,
+        importing: false,
+        applying: false,
+        statusText: '',
+        statusTone: '',
+        details: '',
+        lastAutoSync: null,
+    },
 };
+let personaSyncTimer = null;
 
 function getStoredSettings() {
     if (!extension_settings[extensionName] || typeof extension_settings[extensionName] !== 'object') {
@@ -193,6 +211,7 @@ function loadSettings() {
     const fallbackTemperature = clampTemperature(oai_settings?.temp_openai, 1);
     const fallbackMaxTokens = clampMaxTokens(oai_settings?.openai_max_tokens, 2048);
     const chatSync = normalizeChatSyncRecords(stored.chatSync);
+    const personaSync = normalizePersonaSync(stored.personaSync);
     const settings = {
         showOpenNewChat: stored.showOpenNewChat !== false,
         showOpenChatPage: stored.showOpenChatPage !== false,
@@ -212,9 +231,14 @@ function loadSettings() {
         syncedCharacters: Array.isArray(stored.syncedCharacters) ? stored.syncedCharacters : [],
         syncedCacheUpdatedAt: typeof stored.syncedCacheUpdatedAt === 'string' ? stored.syncedCacheUpdatedAt : null,
         chatSync,
+        personaSync,
     };
     extension_settings[extensionName] = settings;
     state.chatSync.records = chatSync;
+    state.personaSync.personas = personaSync.personas;
+    state.personaSync.links = personaSync.links;
+    state.personaSync.chatPersonas = personaSync.chatPersonas;
+    state.personaSync.lastSyncAt = personaSync.lastSyncAt;
     return settings;
 }
 
@@ -1682,6 +1706,7 @@ function normalizeChatSyncRecords(raw) {
                     : null,
                 janitorCharacterName: typeof record.janitorCharacterName === 'string' ? record.janitorCharacterName : '',
                 janitorChatSummary: typeof record.janitorChatSummary === 'string' ? record.janitorChatSummary : '',
+                janitorPersonaId: normalizePersonaSelectionId(record.janitorPersonaId),
                 messages,
             };
         }
@@ -1708,6 +1733,284 @@ function setChatSyncRecord(characterKey, fileKey, record) {
     stored.chatSync = state.chatSync.records;
     saveSettingsDebounced();
     scheduleLiveEditRefresh();
+}
+
+function normalizePersonaSelectionId(value) {
+    if (value === null || value === undefined) return null;
+    const text = String(value).trim();
+    if (!text || text === 'profile' || text === 'null' || text === 'undefined') return null;
+    return text;
+}
+
+function normalizeJanitorPersonaEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const id = normalizePersonaSelectionId(raw.id);
+    if (!id) return null;
+    const name = String(raw.name ?? '').trim() || 'Unnamed persona';
+    const description = typeof raw.description === 'string'
+        ? raw.description
+        : (typeof raw.appearance === 'string' ? raw.appearance : '');
+    const avatar = typeof raw.avatar === 'string' ? raw.avatar.trim() : '';
+    const buildAvatarUrl = (value) => {
+        if (!value) return '';
+        if (/^https?:\/\//i.test(value)) return value;
+        if (value.startsWith('/avatars/')) return `https://ella.janitorai.com${value}`;
+        return `https://ella.janitorai.com/avatars/${value.replace(/^\/+/, '')}`;
+    };
+    const avatarUrl = typeof raw.avatarUrl === 'string' && raw.avatarUrl
+        ? raw.avatarUrl
+        : buildAvatarUrl(avatar);
+    return {
+        id,
+        name,
+        description,
+        avatar,
+        avatarUrl,
+        pronouns: raw.pronouns && typeof raw.pronouns === 'object' ? raw.pronouns : null,
+    };
+}
+
+function normalizePersonaSync(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const personas = [];
+    const seen = new Set();
+    for (const entry of Array.isArray(source.personas) ? source.personas : []) {
+        const persona = normalizeJanitorPersonaEntry(entry);
+        if (!persona || seen.has(persona.id)) continue;
+        seen.add(persona.id);
+        personas.push(persona);
+    }
+    const links = {};
+    const rawLinks = source.links && typeof source.links === 'object' && !Array.isArray(source.links) ? source.links : {};
+    for (const [janitorId, link] of Object.entries(rawLinks)) {
+        const id = normalizePersonaSelectionId(janitorId);
+        const stAvatar = link && typeof link === 'object' && typeof link.stAvatar === 'string' ? link.stAvatar.trim() : '';
+        if (!id || !stAvatar) continue;
+        links[id] = {
+            stAvatar,
+            janitorName: typeof link.janitorName === 'string' ? link.janitorName : '',
+            stName: typeof link.stName === 'string' ? link.stName : '',
+            linkedAt: typeof link.linkedAt === 'string' ? link.linkedAt : null,
+        };
+    }
+    const chatPersonas = {};
+    const rawChatPersonas = source.chatPersonas && typeof source.chatPersonas === 'object' && !Array.isArray(source.chatPersonas)
+        ? source.chatPersonas
+        : {};
+    for (const [key, value] of Object.entries(rawChatPersonas)) {
+        if (!key) continue;
+        if (value === null) {
+            chatPersonas[String(key)] = null;
+            continue;
+        }
+        const id = normalizePersonaSelectionId(value);
+        if (!id) continue;
+        chatPersonas[String(key)] = id;
+    }
+    return {
+        personas,
+        links,
+        chatPersonas,
+        lastSyncAt: typeof source.lastSyncAt === 'string' ? source.lastSyncAt : null,
+    };
+}
+
+function serializePersonaSync() {
+    return {
+        personas: state.personaSync.personas.map((persona) => ({ ...persona })),
+        links: Object.fromEntries(Object.entries(state.personaSync.links || {}).map(([id, link]) => [id, { ...link }])),
+        chatPersonas: { ...(state.personaSync.chatPersonas || {}) },
+        lastSyncAt: state.personaSync.lastSyncAt || null,
+    };
+}
+
+function savePersonaSyncState() {
+    const stored = getStoredSettings();
+    stored.personaSync = serializePersonaSync();
+    saveSettingsDebounced();
+}
+
+function getStChatPersonaStorageKey(context) {
+    if (!context) return '';
+    return `${context.characterKey || ''}::${context.fileKey || ''}`;
+}
+
+function getStPersonaMap() {
+    const map = new Map();
+    const personas = power_user?.personas && typeof power_user.personas === 'object' ? power_user.personas : {};
+    const descriptions = power_user?.persona_descriptions && typeof power_user.persona_descriptions === 'object'
+        ? power_user.persona_descriptions
+        : {};
+    for (const [avatarId, rawName] of Object.entries(personas)) {
+        if (!avatarId) continue;
+        const descriptor = descriptions[avatarId] && typeof descriptions[avatarId] === 'object'
+            ? descriptions[avatarId]
+            : null;
+        map.set(avatarId, {
+            avatarId,
+            name: String(rawName || avatarId).trim() || avatarId,
+            description: typeof descriptor?.description === 'string' ? descriptor.description : '',
+        });
+    }
+    return map;
+}
+
+function getCurrentStPersonaInfo() {
+    const avatarId = typeof user_avatar === 'string' && user_avatar.trim()
+        ? user_avatar.trim()
+        : '';
+    if (!avatarId) return null;
+    const map = getStPersonaMap();
+    if (map.has(avatarId)) return map.get(avatarId);
+    const rawName = power_user?.personas?.[avatarId];
+    if (!rawName) return null;
+    const descriptor = power_user?.persona_descriptions?.[avatarId];
+    return {
+        avatarId,
+        name: String(rawName || avatarId),
+        description: typeof descriptor?.description === 'string' ? descriptor.description : '',
+    };
+}
+
+function findJanitorPersonaEntry(personaId) {
+    const id = normalizePersonaSelectionId(personaId);
+    if (!id) return null;
+    return state.personaSync.personas.find((persona) => persona.id === id) || null;
+}
+
+function getLinkedStAvatarForJanitorPersona(personaId) {
+    const id = normalizePersonaSelectionId(personaId);
+    if (!id) return null;
+    const link = state.personaSync.links?.[id];
+    return link && typeof link.stAvatar === 'string' && link.stAvatar ? link.stAvatar : null;
+}
+
+function getLinkedJanitorPersonaIdForStAvatar(avatarId) {
+    const wanted = String(avatarId || '').trim();
+    if (!wanted) return null;
+    for (const [janitorId, link] of Object.entries(state.personaSync.links || {})) {
+        if (link && link.stAvatar === wanted) return janitorId;
+    }
+    return null;
+}
+
+function hasPersonaSyncData() {
+    return state.personaSync.personas.length > 0 || Object.keys(state.personaSync.links || {}).length > 0;
+}
+
+function findLinkedJanitorPersonaForStPersona(stPersona) {
+    if (!stPersona) return null;
+    const linkedId = getLinkedJanitorPersonaIdForStAvatar(stPersona.avatarId);
+    if (linkedId) {
+        const linked = findJanitorPersonaEntry(linkedId);
+        if (linked) return linked;
+    }
+    const nameKey = normalizeSyncKey(stPersona.name);
+    if (!nameKey) return null;
+    const matches = state.personaSync.personas.filter((persona) => normalizeSyncKey(persona.name) === nameKey);
+    if (matches.length === 0) return null;
+    const freeMatch = matches.find((persona) => {
+        const linkedAvatar = getLinkedStAvatarForJanitorPersona(persona.id);
+        return !linkedAvatar || linkedAvatar === stPersona.avatarId;
+    });
+    return freeMatch || matches[0];
+}
+
+function setPersonaLink(janitorPersona, stPersona, stAvatarId = null) {
+    if (!janitorPersona?.id) return;
+    const avatar = String(stAvatarId || stPersona?.avatarId || '').trim();
+    if (!avatar) return;
+    for (const [otherId, otherLink] of Object.entries(state.personaSync.links || {})) {
+        if (otherId !== janitorPersona.id && otherLink?.stAvatar === avatar) {
+            delete state.personaSync.links[otherId];
+        }
+    }
+    state.personaSync.links[janitorPersona.id] = {
+        stAvatar: avatar,
+        janitorName: janitorPersona.name || '',
+        stName: stPersona?.name || '',
+        linkedAt: new Date().toISOString(),
+    };
+}
+
+function reconcilePersonaSyncLinks() {
+    const stMap = getStPersonaMap();
+    const janitorIds = new Set(state.personaSync.personas.map((persona) => persona.id));
+    const links = state.personaSync.links || {};
+    for (const [janitorId, link] of Object.entries(links)) {
+        if (!janitorIds.has(janitorId) || !link || !stMap.has(link.stAvatar)) {
+            delete links[janitorId];
+            continue;
+        }
+        const persona = findJanitorPersonaEntry(janitorId);
+        const stPersona = stMap.get(link.stAvatar);
+        link.janitorName = persona?.name || link.janitorName || '';
+        link.stName = stPersona?.name || link.stName || '';
+    }
+    const usedStAvatars = new Set(Object.values(links).map((link) => link?.stAvatar).filter(Boolean));
+    for (const persona of state.personaSync.personas) {
+        if (links[persona.id]) continue;
+        const nameKey = normalizeSyncKey(persona.name);
+        if (!nameKey) continue;
+        const candidates = [...stMap.values()].filter(
+            (stPersona) => normalizeSyncKey(stPersona.name) === nameKey && !usedStAvatars.has(stPersona.avatarId),
+        );
+        if (candidates.length === 1) {
+            setPersonaLink(persona, candidates[0], candidates[0].avatarId);
+            usedStAvatars.add(candidates[0].avatarId);
+        }
+    }
+    state.personaSync.links = links;
+}
+
+function personaApiErrorMessage(response, payload) {
+    if (response.status === 404) {
+        return 'JaniTavern does not have the Persona Management endpoints. Restart JaniTavern to load the new version.';
+    }
+    return payload?.error?.message
+        || (response.status === 401
+            ? 'Enter the JaniTavern API key in JaniTavern Extra.'
+            : response.status === 403
+                ? 'Turn on "Allow connections from other devices on my local network" in JaniTavern.'
+                : `JaniTavern returned ${response.status}`);
+}
+
+async function requestPersonaApi(method, path, body = null, label = 'syncing personas', timeoutMs = 30000) {
+    const baseUrl = getJaniTavernBaseUrl();
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        let response;
+        try {
+            response = await fetch(`${baseUrl}${path}`, {
+                method,
+                headers: getBridgeHeaders(method === 'POST' ? { 'content-type': 'application/json' } : {}),
+                body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
+                signal: controller.signal,
+                cache: 'no-store',
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                throw new Error('JaniTavern did not answer in time.');
+            }
+            throw new Error('Could not reach JaniTavern. Make sure the JaniTavern app is open.');
+        }
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        if (!response.ok) {
+            throw new Error(personaApiErrorMessage(response, payload) || `JaniTavern returned ${response.status} while ${label}.`);
+        }
+        if (!payload || typeof payload !== 'object') {
+            throw new Error(`JaniTavern returned an empty answer while ${label}.`);
+        }
+        return payload;
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
 function getCurrentStChatContext() {
@@ -2168,6 +2471,7 @@ async function handleSyncMessagesClick() {
             janitorCharacterId: transcript.characterId ?? null,
             janitorCharacterName: transcript.characterName || '',
             janitorChatSummary: transcript.summary || '',
+            janitorPersonaId: normalizePersonaSelectionId(transcript.personaId),
             messages: comparison.results,
         };
         setChatSyncRecord(context.characterKey, context.fileKey, record);
@@ -2299,12 +2603,14 @@ async function handleSyncChatsClick() {
             let janitorChatId = null;
             let janitorChatSummary = '';
             let janitorCharacterName = context.name;
+            let janitorPersonaId = null;
             if (best) {
                 results = best.comparison.results;
                 stats = best.comparison.stats;
                 janitorChatId = best.candidate.transcript.chatId || best.candidate.id || null;
                 janitorChatSummary = best.candidate.summary || '';
                 janitorCharacterName = best.candidate.transcript.characterName || context.name;
+                janitorPersonaId = normalizePersonaSelectionId(best.candidate.transcript.personaId);
                 matchedChats += 1;
             } else {
                 const comparison = compareStMessagesWithTranscript(stMessages, []);
@@ -2323,6 +2629,7 @@ async function handleSyncChatsClick() {
                 janitorCharacterId,
                 janitorCharacterName,
                 janitorChatSummary,
+                janitorPersonaId,
                 messages: results,
             };
             setChatSyncRecord(context.characterKey, fileKey, record);
@@ -2417,6 +2724,480 @@ function renderChatSyncPanel() {
         }
         detailsEl.textContent = details || '';
     }
+}
+
+function readStoredChatPersona(storageKey) {
+    const map = state.personaSync.chatPersonas || {};
+    if (!storageKey || !Object.prototype.hasOwnProperty.call(map, storageKey)) {
+        return { present: false, personaId: null };
+    }
+    return { present: true, personaId: normalizePersonaSelectionId(map[storageKey]) };
+}
+
+function writeStoredChatPersona(storageKey, personaId) {
+    if (!storageKey) return;
+    if (!state.personaSync.chatPersonas || typeof state.personaSync.chatPersonas !== 'object') {
+        state.personaSync.chatPersonas = {};
+    }
+    state.personaSync.chatPersonas[storageKey] = normalizePersonaSelectionId(personaId);
+}
+
+function selectPersonaInJaniTavern({ personaId = null, chatId = null, label = 'selecting the persona' } = {}) {
+    return requestPersonaApi(
+        'POST',
+        '/jani/personas/select',
+        {
+            personaId: normalizePersonaSelectionId(personaId),
+            chatId: chatId ? String(chatId) : null,
+        },
+        label,
+        8000,
+    );
+}
+
+function describePersonaAutoSync() {
+    const last = state.personaSync.lastAutoSync;
+    if (!last) return '';
+    const persona = findJanitorPersonaEntry(last.personaId);
+    const personaLabel = last.personaId ? (persona?.name || `Persona ${last.personaId}`) : 'Profile persona';
+    const stLabel = last.stPersonaName ? ` for ${last.stPersonaName}` : '';
+    const chatLabel = last.chatId ? ` (chat ${last.chatId})` : ' (new chats)';
+    return `Auto-selected ${personaLabel}${stLabel}${chatLabel}.`;
+}
+
+async function applyPersonaForCurrentStChat({ reason = 'chat-change' } = {}) {
+    if (!hasPersonaSyncData()) return null;
+    const context = getCurrentStChatContext();
+    if (!context) return null;
+    const storageKey = getStChatPersonaStorageKey(context);
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    const recordChatId = record?.janitorChatId ? String(record.janitorChatId) : null;
+    const storedChatPersona = readStoredChatPersona(storageKey);
+    const recordPersonaId = normalizePersonaSelectionId(record?.janitorPersonaId);
+    const candidatePersonaId = storedChatPersona.present ? storedChatPersona.personaId : recordPersonaId;
+
+    if (candidatePersonaId) {
+        const linkedAvatar = getLinkedStAvatarForJanitorPersona(candidatePersonaId);
+        const stMap = getStPersonaMap();
+        const currentAvatar = typeof user_avatar === 'string' ? user_avatar.trim() : '';
+        if (linkedAvatar && stMap.has(linkedAvatar) && currentAvatar !== linkedAvatar) {
+            state.personaSync.applying = true;
+            try {
+                await setUserAvatar(linkedAvatar, { toastPersonaNameChange: false });
+            } catch (error) {
+                console.warn(`[${extensionName}] Could not auto-select the linked persona:`, error);
+            } finally {
+                state.personaSync.applying = false;
+            }
+        }
+    }
+
+    const stPersona = getCurrentStPersonaInfo();
+    let linkedJanitor = findLinkedJanitorPersonaForStPersona(stPersona);
+    if (linkedJanitor && !state.personaSync.links[linkedJanitor.id]) {
+        setPersonaLink(linkedJanitor, stPersona, stPersona.avatarId);
+    }
+    const preferredCandidate = candidatePersonaId
+        ? (findJanitorPersonaEntry(candidatePersonaId) || { id: candidatePersonaId })
+        : null;
+    const desiredPersonaId = normalizePersonaSelectionId(
+        preferredCandidate?.id ?? linkedJanitor?.id ?? null,
+    );
+    if (desiredPersonaId) {
+        writeStoredChatPersona(storageKey, desiredPersonaId);
+    }
+    savePersonaSyncState();
+    await selectPersonaInJaniTavern({
+        personaId: desiredPersonaId,
+        chatId: recordChatId,
+        label: 'selecting the persona for this chat',
+    });
+    state.personaSync.lastAutoSync = {
+        at: new Date().toISOString(),
+        reason,
+        personaId: desiredPersonaId,
+        chatId: recordChatId,
+        stPersonaName: stPersona?.name || '',
+    };
+    return {
+        stPersona,
+        linkedJanitor,
+        personaId: desiredPersonaId,
+        chatId: recordChatId,
+    };
+}
+
+async function syncCurrentStPersonaToJaniTavern({ reason = 'persona-change', chatIdOverride = null } = {}) {
+    if (!hasPersonaSyncData()) return null;
+    const context = getCurrentStChatContext();
+    const stPersona = getCurrentStPersonaInfo();
+    if (!context) {
+        return selectPersonaInJaniTavern({
+            personaId: normalizePersonaSelectionId(findLinkedJanitorPersonaForStPersona(stPersona)?.id),
+            chatId: chatIdOverride,
+            label: 'selecting the persona',
+        });
+    }
+    const storageKey = getStChatPersonaStorageKey(context);
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    let linkedJanitor = findLinkedJanitorPersonaForStPersona(stPersona);
+    if (linkedJanitor && !state.personaSync.links[linkedJanitor.id]) {
+        setPersonaLink(linkedJanitor, stPersona, stPersona.avatarId);
+    }
+    const desiredPersonaId = normalizePersonaSelectionId(linkedJanitor?.id);
+    writeStoredChatPersona(storageKey, desiredPersonaId);
+    savePersonaSyncState();
+    const chatId = chatIdOverride !== null
+        ? chatIdOverride
+        : (record?.janitorChatId ? String(record.janitorChatId) : null);
+    await selectPersonaInJaniTavern({
+        personaId: desiredPersonaId,
+        chatId,
+        label: 'selecting the persona',
+    });
+    state.personaSync.lastAutoSync = {
+        at: new Date().toISOString(),
+        reason,
+        personaId: desiredPersonaId,
+        chatId,
+        stPersonaName: stPersona?.name || '',
+    };
+    return { stPersona, linkedJanitor, personaId: desiredPersonaId, chatId };
+}
+
+function schedulePersonaSync(reason = 'chat-change', delayMs = 180) {
+    if (personaSyncTimer) clearTimeout(personaSyncTimer);
+    personaSyncTimer = window.setTimeout(async () => {
+        personaSyncTimer = null;
+        try {
+            if (['persona-change', 'import', 'open-new-chat', 'open-chat-page'].includes(reason)) {
+                await syncCurrentStPersonaToJaniTavern({ reason });
+            } else {
+                await applyPersonaForCurrentStChat({ reason });
+            }
+            renderPersonaPanel();
+        } catch (error) {
+            console.warn(`[${extensionName}] Could not sync the persona to JaniTavern:`, error);
+            state.personaSync.statusTone = 'warning';
+            state.personaSync.statusText = `Could not sync the persona to JaniTavern: ${formatError(error)}`;
+            renderPersonaPanel();
+        }
+    }, delayMs);
+}
+
+function bindPersonaSyncEvents() {
+    if (event_types.CHAT_CHANGED) {
+        eventSource.on(event_types.CHAT_CHANGED, () => schedulePersonaSync('chat-change', 220));
+    }
+    if (event_types.PERSONA_CHANGED) {
+        eventSource.on(event_types.PERSONA_CHANGED, () => {
+            if (state.personaSync.applying) return;
+            schedulePersonaSync('persona-change');
+        });
+    }
+}
+
+async function handleSyncPersonasClick() {
+    if (state.personaSync.busy || state.personaSync.importing) return;
+    state.personaSync.busy = true;
+    state.personaSync.statusTone = 'loading';
+    state.personaSync.statusText = 'Reading JanitorAI personas...';
+    state.personaSync.details = '';
+    renderPersonaPanel();
+    try {
+        const payload = await requestPersonaApi('GET', '/jani/personas', null, 'syncing personas');
+        const personas = [];
+        const seen = new Set();
+        for (const raw of Array.isArray(payload.personas) ? payload.personas : []) {
+            const persona = normalizeJanitorPersonaEntry(raw);
+            if (!persona || seen.has(persona.id)) continue;
+            seen.add(persona.id);
+            personas.push(persona);
+        }
+        state.personaSync.personas = personas;
+        state.personaSync.lastSyncAt = new Date().toISOString();
+        state.personaSync.importResults = {};
+        state.personaSync.selected = new Set(
+            [...state.personaSync.selected].filter((id) => personas.some((persona) => persona.id === id)),
+        );
+        reconcilePersonaSyncLinks();
+        savePersonaSyncState();
+        const linkedCount = personas.filter((persona) => {
+            const avatar = getLinkedStAvatarForJanitorPersona(persona.id);
+            return Boolean(avatar && getStPersonaMap().has(avatar));
+        }).length;
+        state.personaSync.statusTone = 'ok';
+        state.personaSync.statusText = `Synced ${personas.length} JanitorAI persona${personas.length === 1 ? '' : 's'} with SillyTavern (${linkedCount} linked).`;
+        state.personaSync.details = payload.activePersonaId
+            ? `JanitorAI active persona: ${findJanitorPersonaEntry(payload.activePersonaId)?.name || payload.activePersonaId}`
+            : '';
+        await syncCurrentStPersonaToJaniTavern({ reason: 'persona-sync' }).catch((error) => {
+            state.personaSync.details = state.personaSync.details
+                ? `${state.personaSync.details} | Could not update JaniTavern selection: ${formatError(error)}`
+                : `Could not update JaniTavern selection: ${formatError(error)}`;
+        });
+    } catch (error) {
+        state.personaSync.statusTone = 'error';
+        state.personaSync.statusText = `Sync Personas failed: ${formatError(error)}`;
+        state.personaSync.details = '';
+    } finally {
+        state.personaSync.busy = false;
+        renderPersonaPanel();
+    }
+}
+
+async function fetchPersonaAvatarBlob(persona) {
+    if (!persona?.avatarUrl) return null;
+    try {
+        const response = await fetch(persona.avatarUrl, {
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'force-cache',
+        });
+        if (!response.ok) return null;
+        const blob = await response.blob();
+        if (!blob || !blob.size || !String(blob.type || '').startsWith('image/')) return null;
+        return blob;
+    } catch {
+        return null;
+    }
+}
+
+function createFallbackPersonaAvatarBlob(persona) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const context = canvas.getContext('2d');
+    if (!context) return Promise.resolve(null);
+    const name = String(persona?.name || 'Persona');
+    let hash = 0;
+    for (const char of name) hash = ((hash * 31) + char.codePointAt(0)) >>> 0;
+    const hue = hash % 360;
+    const gradient = context.createLinearGradient(0, 0, 256, 256);
+    gradient.addColorStop(0, `hsl(${hue} 55% 42%)`);
+    gradient.addColorStop(1, `hsl(${(hue + 48) % 360} 55% 28%)`);
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 256, 256);
+    context.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    context.font = '700 140px "Segoe UI", Arial, sans-serif';
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillText(getCharacterInitial(name), 128, 138);
+    return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob), 'image/png'));
+}
+
+async function uploadPersonaAvatarToSillyTavern(persona) {
+    let blob = await fetchPersonaAvatarBlob(persona);
+    if (!blob) blob = await createFallbackPersonaAvatarBlob(persona);
+    if (!blob) throw new Error('Could not prepare the persona image.');
+    const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type === 'image/webp' ? 'webp' : 'png';
+    const form = new FormData();
+    form.append('avatar', new File([blob], `janitor-persona-${persona.id}.${extension}`, { type: blob.type || 'image/png' }));
+    let response;
+    try {
+        response = await fetch('/api/avatars/upload', {
+            method: 'POST',
+            headers: getRequestHeaders({ omitContentType: true }),
+            body: form,
+            cache: 'no-cache',
+        });
+    } catch (error) {
+        throw new Error(`Could not reach SillyTavern's avatar upload endpoint: ${formatError(error)}`);
+    }
+    let rawText = '';
+    let payload = null;
+    try {
+        rawText = await response.text();
+        payload = rawText ? JSON.parse(rawText) : null;
+    } catch {
+        payload = rawText ? { error: rawText } : null;
+    }
+    if (!response.ok || !payload?.path) {
+        const detail = typeof payload?.error === 'string' && payload.error
+            ? payload.error
+            : `HTTP ${response.status}`;
+        throw new Error(`SillyTavern rejected the persona image: ${detail}`);
+    }
+    return String(payload.path);
+}
+
+async function handleImportPersonasClick() {
+    if (state.personaSync.busy || state.personaSync.importing) return;
+    const selectedIds = [...state.personaSync.selected];
+    if (selectedIds.length === 0) return;
+    state.personaSync.importing = true;
+    state.personaSync.importResults = {};
+    state.personaSync.statusTone = 'loading';
+    state.personaSync.statusText = `Importing ${selectedIds.length} persona${selectedIds.length === 1 ? '' : 's'} into SillyTavern...`;
+    state.personaSync.details = '';
+    renderPersonaPanel();
+    let importedCount = 0;
+    let failedCount = 0;
+    let firstImportedAvatar = null;
+    try {
+        for (let index = 0; index < selectedIds.length; index += 1) {
+            const personaId = selectedIds[index];
+            const persona = findJanitorPersonaEntry(personaId);
+            if (!persona) continue;
+            state.personaSync.statusText = `Importing ${persona.name} (${index + 1} of ${selectedIds.length})...`;
+            renderPersonaPanel();
+            try {
+                const avatarId = await uploadPersonaAvatarToSillyTavern(persona);
+                await initPersona(avatarId, persona.name, persona.description || '', '', { silent: false });
+                const stPersona = { avatarId, name: persona.name, description: persona.description || '' };
+                setPersonaLink(persona, stPersona, avatarId);
+                state.personaSync.importResults[persona.id] = { status: 'imported', avatarId };
+                importedCount += 1;
+                if (!firstImportedAvatar) firstImportedAvatar = avatarId;
+            } catch (error) {
+                failedCount += 1;
+                state.personaSync.importResults[persona.id] = { status: 'failed', error: formatError(error) };
+            }
+        }
+        try {
+            await getUserAvatars();
+        } catch {
+            // The persona is still usable even if the sidebar list refresh fails.
+        }
+        if (firstImportedAvatar) {
+            state.personaSync.applying = true;
+            try {
+                await setUserAvatar(firstImportedAvatar, { toastPersonaNameChange: false });
+            } catch (error) {
+                console.warn(`[${extensionName}] Could not select the imported persona:`, error);
+            } finally {
+                state.personaSync.applying = false;
+            }
+        }
+        savePersonaSyncState();
+        state.personaSync.statusTone = failedCount > 0 ? 'warning' : 'ok';
+        state.personaSync.statusText = `Imported ${importedCount} persona${importedCount === 1 ? '' : 's'} into SillyTavern${failedCount > 0 ? `, ${failedCount} failed` : ''}.`;
+        await syncCurrentStPersonaToJaniTavern({ reason: 'import' }).catch((error) => {
+            state.personaSync.details = `Could not update JaniTavern selection: ${formatError(error)}`;
+        });
+    } finally {
+        state.personaSync.importing = false;
+        renderPersonaPanel();
+    }
+}
+
+function updatePersonaSelectionUi() {
+    const selectedCount = state.personaSync.selected.size;
+    const total = state.personaSync.personas.length;
+    const busy = state.personaSync.busy || state.personaSync.importing;
+    const selectAll = document.getElementById('jt_extra_select_all_personas');
+    if (selectAll instanceof HTMLInputElement) {
+        selectAll.disabled = total === 0 || busy;
+        selectAll.checked = total > 0 && selectedCount === total;
+        selectAll.indeterminate = selectedCount > 0 && selectedCount < total;
+    }
+    const summaryEl = document.getElementById('jt_extra_persona_selection_summary');
+    if (summaryEl) summaryEl.textContent = `${selectedCount} selected`;
+    const importButton = document.getElementById('jt_extra_import_personas');
+    if (importButton instanceof HTMLButtonElement) {
+        importButton.disabled = busy || selectedCount === 0;
+    }
+    const importLabel = document.getElementById('jt_extra_import_personas_label');
+    if (importLabel) {
+        importLabel.textContent = state.personaSync.importing
+            ? 'Importing...'
+            : `Import selected${selectedCount > 0 ? ` (${selectedCount})` : ''}`;
+    }
+    const syncButton = document.getElementById('jt_extra_sync_personas');
+    if (syncButton instanceof HTMLButtonElement) {
+        syncButton.disabled = busy;
+        syncButton.classList.toggle('is-busy', state.personaSync.busy);
+    }
+    const syncLabel = document.getElementById('jt_extra_sync_personas_label');
+    if (syncLabel) syncLabel.textContent = state.personaSync.busy ? 'Syncing...' : 'Sync Personas';
+}
+
+function renderPersonaPanel() {
+    const panel = document.getElementById('jt_extra_panel_personas');
+    if (!panel) return;
+    const contextEl = document.getElementById('jt_extra_persona_context');
+    const statusEl = document.getElementById('jt_extra_persona_status');
+    const detailsEl = document.getElementById('jt_extra_persona_details');
+    const listEl = document.getElementById('jt_extra_personas_list');
+    const context = getCurrentStChatContext();
+    const stPersona = getCurrentStPersonaInfo();
+    const linkedJanitor = findLinkedJanitorPersonaForStPersona(stPersona);
+    if (contextEl) {
+        if (!stPersona) {
+            contextEl.textContent = 'Open a SillyTavern character chat to detect its persona.';
+        } else {
+            const personaLabel = linkedJanitor?.name
+                ? `Linked JanitorAI persona: ${linkedJanitor.name}`
+                : 'No synced JanitorAI persona linked yet';
+            contextEl.textContent = `Current SillyTavern persona: ${stPersona.name} - ${personaLabel}`;
+        }
+    }
+    if (statusEl) {
+        let tone = state.personaSync.statusTone;
+        let text = state.personaSync.statusText;
+        if (!text) {
+            if (state.personaSync.lastSyncAt) {
+                tone = 'ok';
+                const when = formatCacheTimestamp(state.personaSync.lastSyncAt);
+                text = `Last persona sync: ${when || state.personaSync.lastSyncAt}`;
+            } else {
+                tone = '';
+                text = 'Select Sync Personas to read your JanitorAI personas, then select personas to import into SillyTavern.';
+            }
+        }
+        statusEl.textContent = text;
+        statusEl.dataset.state = tone || '';
+    }
+    if (detailsEl) {
+        let details = state.personaSync.details;
+        if (!details) details = describePersonaAutoSync();
+        if (!details && state.personaSync.lastSyncAt) {
+            details = `Synced ${state.personaSync.personas.length} JanitorAI persona${state.personaSync.personas.length === 1 ? '' : 's'}.`;
+        }
+        detailsEl.textContent = details || '';
+    }
+    if (listEl) {
+        const personas = state.personaSync.personas;
+        if (!personas.length) {
+            listEl.innerHTML = `<p class="jt-extra-list-empty">No JanitorAI personas loaded yet. Select <strong>Sync Personas</strong> to read them from JanitorAI.</p>`;
+        } else {
+            const stMap = getStPersonaMap();
+            listEl.innerHTML = personas.map((persona) => {
+                const linkedAvatar = getLinkedStAvatarForJanitorPersona(persona.id);
+                const linkedSt = linkedAvatar ? stMap.get(linkedAvatar) : null;
+                const result = state.personaSync.importResults[persona.id];
+                const checked = state.personaSync.selected.has(persona.id) ? ' checked' : '';
+                const image = persona.avatarUrl
+                    ? `<img class="jt-extra-character-avatar" src="${escapeHtml(persona.avatarUrl)}" alt="" loading="lazy" onerror="this.remove()">`
+                    : '';
+                const linkedLabel = linkedSt
+                    ? `<span class="jt-extra-badge jt-extra-badge-source">In SillyTavern: ${escapeHtml(linkedSt.name)}</span>`
+                    : `<span class="jt-extra-badge">Not imported</span>`;
+                const resultNote = result
+                    ? `<p class="jt-extra-character-import-note" data-state="${result.status}">${escapeHtml(result.status === 'imported' ? 'Imported into SillyTavern.' : `Import failed: ${result.error || 'unknown error'}`)}</p>`
+                    : '';
+                const description = persona.description
+                    ? escapeHtml(persona.description)
+                    : 'No description.';
+                return `<div class="jt-extra-character-row jt-extra-persona-row" data-import="${result?.status || ''}">
+                    <input type="checkbox" class="jt-extra-character-select jt-extra-persona-select" data-persona-id="${escapeHtml(persona.id)}"${checked} aria-label="Select ${escapeHtml(persona.name)}">
+                    <div class="jt-extra-character-avatar-wrap">
+                        <span class="jt-extra-character-initial" aria-hidden="true">${escapeHtml(getCharacterInitial(persona.name))}</span>
+                        ${image}
+                    </div>
+                    <div class="jt-extra-character-main">
+                        <div class="jt-extra-character-heading">
+                            <span class="jt-extra-character-name">${escapeHtml(persona.name)}</span>
+                            ${linkedLabel}
+                        </div>
+                        <p class="jt-extra-character-description">${description}</p>
+                        ${resultNote}
+                    </div>
+                </div>`;
+            }).join('');
+        }
+    }
+    updatePersonaSelectionUi();
 }
 
 function getEmbeddedJanitorCharacterId(character) {
@@ -2874,6 +3655,7 @@ function ensureCharacterManagerModal() {
             <div class="jt-extra-tabs" role="tablist" aria-label="Chat Management sections">
                 <button type="button" id="jt_extra_tab_characters" class="jt-extra-tab is-active" role="tab" aria-selected="true" aria-controls="jt_extra_panel_characters" data-tab="characters">Character Management</button>
                 <button type="button" id="jt_extra_tab_chats" class="jt-extra-tab" role="tab" aria-selected="false" aria-controls="jt_extra_panel_chats" data-tab="chats" tabindex="-1">Chat Management</button>
+                <button type="button" id="jt_extra_tab_personas" class="jt-extra-tab" role="tab" aria-selected="false" aria-controls="jt_extra_panel_personas" data-tab="personas" tabindex="-1">Persona Management</button>
             </div>
             <div class="jt-extra-modal-separator" role="separator"></div>
             <div class="jt-extra-modal-body">
@@ -2976,6 +3758,36 @@ function ensureCharacterManagerModal() {
                         <p><strong>Sync Messages</strong> checks every message in the current SillyTavern chat against the JanitorAI chat open in the JaniTavern window. <strong>Sync Chats</strong> checks every SillyTavern chat of this character against all of its JanitorAI chats and links each chat to its best match.</p>
                     </div>
                 </section>
+                <section id="jt_extra_panel_personas" class="jt-extra-panel jt-extra-hidden" role="tabpanel" aria-labelledby="jt_extra_tab_personas">
+                    <div class="jt-extra-panel-toolbar">
+                        <div class="jt-extra-scan-actions" role="group" aria-label="Persona sync actions">
+                            <button type="button" id="jt_extra_sync_personas" class="menu_button jt-extra-primary-button" title="Sync Personas: read your JanitorAI personas and link them with matching SillyTavern personas.">
+                                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                                <span id="jt_extra_sync_personas_label">Sync Personas</span>
+                            </button>
+                        </div>
+                        <div class="jt-extra-scan-summary">
+                            <p id="jt_extra_persona_context" class="jt-extra-cache-summary"></p>
+                            <p id="jt_extra_persona_status" class="jt-extra-panel-status" role="status" aria-live="polite"></p>
+                            <p id="jt_extra_persona_details" class="jt-extra-cache-summary"></p>
+                        </div>
+                    </div>
+                    <div class="jt-extra-results-toolbar">
+                        <label class="jt-extra-check jt-extra-select-all" for="jt_extra_select_all_personas">
+                            <input type="checkbox" id="jt_extra_select_all_personas">
+                            <span>Select all</span>
+                        </label>
+                        <span id="jt_extra_persona_selection_summary" class="jt-extra-selection-summary"></span>
+                    </div>
+                    <div id="jt_extra_personas_list" class="jt-extra-characters-list jt-extra-personas-list"></div>
+                    <div class="jt-extra-modal-footer">
+                        <p class="jt-extra-import-status">Select JanitorAI personas to import into SillyTavern. Imported personas keep their image, name, and description, and are used automatically for new JanitorAI chats and linked SillyTavern chats.</p>
+                        <button type="button" id="jt_extra_import_personas" class="menu_button jt-extra-primary-button" disabled>
+                            <i class="fa-solid fa-file-import" aria-hidden="true"></i>
+                            <span id="jt_extra_import_personas_label">Import selected</span>
+                        </button>
+                    </div>
+                </section>
             </div>
         </div>
     `;
@@ -2996,18 +3808,45 @@ function bindCharacterManagerEvents() {
     });
     document.getElementById('jt_extra_tab_characters')?.addEventListener('click', () => setCharacterManagerTab('characters'));
     document.getElementById('jt_extra_tab_chats')?.addEventListener('click', () => setCharacterManagerTab('chats'));
+    document.getElementById('jt_extra_tab_personas')?.addEventListener('click', () => setCharacterManagerTab('personas'));
     overlay.querySelector('.jt-extra-tabs')?.addEventListener('keydown', (event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         event.preventDefault();
-        const next = state.chatManagerTab === 'characters' ? 'chats' : 'characters';
+        const tabs = ['characters', 'chats', 'personas'];
+        const currentIndex = Math.max(0, tabs.indexOf(state.chatManagerTab));
+        const delta = event.key === 'ArrowRight' ? 1 : -1;
+        const next = tabs[(currentIndex + delta + tabs.length) % tabs.length];
         setCharacterManagerTab(next);
-        document.getElementById(next === 'characters' ? 'jt_extra_tab_characters' : 'jt_extra_tab_chats')?.focus();
+        document.getElementById(`jt_extra_tab_${next}`)?.focus();
     });
     document.getElementById('jt_extra_sync_characters')?.addEventListener('click', () => handleSyncCharactersClick('full'));
     document.getElementById('jt_extra_quick_scan')?.addEventListener('click', () => handleSyncCharactersClick('quick'));
     document.getElementById('jt_extra_sync_messages')?.addEventListener('click', handleSyncMessagesClick);
     document.getElementById('jt_extra_sync_chats')?.addEventListener('click', handleSyncChatsClick);
     document.getElementById('jt_extra_import_characters')?.addEventListener('click', handleImportCharactersClick);
+    document.getElementById('jt_extra_sync_personas')?.addEventListener('click', handleSyncPersonasClick);
+    document.getElementById('jt_extra_import_personas')?.addEventListener('click', handleImportPersonasClick);
+    document.getElementById('jt_extra_select_all_personas')?.addEventListener('change', (event) => {
+        const checked = Boolean(event.target?.checked);
+        state.personaSync.selected = checked
+            ? new Set(state.personaSync.personas.map((persona) => persona.id))
+            : new Set();
+        for (const checkbox of document.querySelectorAll('#jt_extra_personas_list .jt-extra-persona-select')) {
+            if (checkbox instanceof HTMLInputElement) checkbox.checked = checked;
+        }
+        updatePersonaSelectionUi();
+    });
+    document.getElementById('jt_extra_personas_list')?.addEventListener('change', (event) => {
+        const checkbox = event.target instanceof HTMLInputElement && event.target.classList.contains('jt-extra-persona-select')
+            ? event.target
+            : null;
+        if (!checkbox) return;
+        const id = checkbox.getAttribute('data-persona-id');
+        if (!id) return;
+        if (checkbox.checked) state.personaSync.selected.add(id);
+        else state.personaSync.selected.delete(id);
+        updatePersonaSelectionUi();
+    });
     bindDefinitionTooltipEvents();
     document.getElementById('jt_extra_select_all_characters')?.addEventListener('change', (event) => {
         const scan = state.characterScan;
@@ -3078,7 +3917,7 @@ function openCharacterManager(tab = 'characters') {
     if (!overlay) return;
     state.managerReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     state.chatManagerOpen = true;
-    state.chatManagerTab = tab === 'chats' ? 'chats' : 'characters';
+    state.chatManagerTab = tab === 'chats' || tab === 'personas' ? tab : 'characters';
     overlay.classList.remove('jt-extra-hidden');
     overlay.setAttribute('aria-hidden', 'false');
     if (typeof overlay.showModal === 'function') {
@@ -3089,9 +3928,7 @@ function openCharacterManager(tab = 'characters') {
     document.body.classList.add('jt-extra-modal-open');
     renderCharacterManager();
     window.setTimeout(() => {
-        const target = document.getElementById(
-            state.chatManagerTab === 'chats' ? 'jt_extra_tab_chats' : 'jt_extra_tab_characters',
-        );
+        const target = document.getElementById(`jt_extra_tab_${state.chatManagerTab}`);
         (target || document.getElementById('jt_extra_manager_close'))?.focus();
     }, 0);
 }
@@ -3117,23 +3954,20 @@ function closeCharacterManager() {
 }
 
 function setCharacterManagerTab(tab) {
-    const next = tab === 'chats' ? 'chats' : 'characters';
+    const next = tab === 'chats' || tab === 'personas' ? tab : 'characters';
     state.chatManagerTab = next;
-    const charactersTab = document.getElementById('jt_extra_tab_characters');
-    const chatsTab = document.getElementById('jt_extra_tab_chats');
-    const charactersPanel = document.getElementById('jt_extra_panel_characters');
-    const chatsPanel = document.getElementById('jt_extra_panel_chats');
-    if (!charactersTab || !chatsTab || !charactersPanel || !chatsPanel) return;
-    const showCharacters = next === 'characters';
-    charactersTab.classList.toggle('is-active', showCharacters);
-    chatsTab.classList.toggle('is-active', !showCharacters);
-    charactersTab.setAttribute('aria-selected', String(showCharacters));
-    chatsTab.setAttribute('aria-selected', String(!showCharacters));
-    charactersTab.tabIndex = showCharacters ? 0 : -1;
-    chatsTab.tabIndex = showCharacters ? -1 : 0;
-    charactersPanel.classList.toggle('jt-extra-hidden', !showCharacters);
-    chatsPanel.classList.toggle('jt-extra-hidden', showCharacters);
-    if (!showCharacters) renderChatSyncPanel();
+    const tabs = ['characters', 'chats', 'personas'];
+    for (const name of tabs) {
+        const tabButton = document.getElementById(`jt_extra_tab_${name}`);
+        const panel = document.getElementById(`jt_extra_panel_${name}`);
+        const active = name === next;
+        tabButton?.classList.toggle('is-active', active);
+        tabButton?.setAttribute('aria-selected', String(active));
+        if (tabButton instanceof HTMLElement) tabButton.tabIndex = active ? 0 : -1;
+        panel?.classList.toggle('jt-extra-hidden', !active);
+    }
+    if (next === 'chats') renderChatSyncPanel();
+    if (next === 'personas') renderPersonaPanel();
 }
 
 function renderCharacterManager() {
@@ -3149,6 +3983,7 @@ function renderCharacterManager() {
     setCharacterManagerTab(state.chatManagerTab);
     renderCharacterPanel();
     renderChatSyncPanel();
+    renderPersonaPanel();
 }
 
 function characterBadges(character) {
@@ -4041,6 +4876,11 @@ async function runOpenChatPage(context, linked) {
     setBusy(true);
     setActionStatus('loading', `Opening ${context.name}'s JanitorAI chat...`);
     try {
+        try {
+            await syncCurrentStPersonaToJaniTavern({ reason: 'open-chat-page' });
+        } catch (error) {
+            console.warn(`[${extensionName}] Could not sync the persona before opening the chat page:`, error);
+        }
         const result = await requestMessageAction(
             '/jani/open-chat',
             {
@@ -4111,6 +4951,11 @@ async function runOpenNewChat() {
     let bridgeOpened = false;
 
     try {
+        try {
+            await syncCurrentStPersonaToJaniTavern({ reason: 'open-new-chat' });
+        } catch (error) {
+            console.warn(`[${extensionName}] Could not sync the persona before opening a new chat:`, error);
+        }
         const result = await requestBridgeAction('/jani/new-chat', 'Open New Chat', NEW_CHAT_TIMEOUT_MS);
         bridgeOpened = true;
 
@@ -5324,12 +6169,16 @@ async function runLiveRegenerate(targetId) {
     }
 }
 
-function confirmLiveMessageAction({ title, lines, okButton }) {
-    const content = `<h3>${escapeHtml(title)}</h3>${lines.map((line) => `<p>${line}</p>`).join('')}`;
-    return callGenericPopup(content, POPUP_TYPE.CONFIRM, '', {
-        okButton,
-        cancelButton: 'Cancel',
-    }).then((result) => result === true || result === POPUP_RESULT.AFFIRMATIVE);
+function confirmLiveDelete() {
+    return callGenericPopup(
+        '<p>Are you sure you want to delete this message?</p>',
+        POPUP_TYPE.CONFIRM,
+        '',
+        {
+            okButton: 'Delete',
+            cancelButton: 'Cancel',
+        },
+    ).then((result) => result === true || result === POPUP_RESULT.AFFIRMATIVE);
 }
 
 function getLiveMessagePreview(target) {
@@ -5393,21 +6242,9 @@ async function handleLiveDeleteClick(event) {
     state.liveActionInFlight += 1;
     updateLiveEditButton();
     try {
-        const afterCount = Math.max(0, (Array.isArray(chat) ? chat.length : targetId + 1) - targetId - 1);
-        const stLine = afterCount > 0
-            ? `SillyTavern will remove message #${targetId + 1} and the ${afterCount} message${afterCount === 1 ? '' : 's'} after it.`
-            : `SillyTavern will remove message #${targetId + 1}.`;
         let confirmed = false;
         try {
-            confirmed = await confirmLiveMessageAction({
-                title: 'Live Delete',
-                lines: [
-                    'Delete this user message and everything after it in both JanitorAI and SillyTavern?',
-                    `<strong>User message:</strong> ${getLiveMessagePreview(target)}`,
-                    `JanitorAI will remove the synced message and every message after it. ${stLine} This cannot be undone.`,
-                ],
-                okButton: 'Delete Both',
-            });
+            confirmed = await confirmLiveDelete();
         } catch (error) {
             throw new Error(`Could not show the confirmation popup: ${formatError(error)}`);
         }
@@ -5423,7 +6260,7 @@ async function handleLiveDeleteClick(event) {
             || fresh.chatId !== target.chatId
             || fresh.hash !== target.hash
             || fresh.messageId !== target.messageId) {
-            throw new Error('The SillyTavern chat changed while waiting for confirmation. Try Live Delete again.');
+            throw new Error('The SillyTavern chat changed before Live Delete could run. Try again.');
         }
         setActionStatus('loading', 'Deleting the synced user message and everything after it in JanitorAI and SillyTavern...');
         const body = {
@@ -5497,28 +6334,6 @@ async function handleLiveForkClick(event) {
     state.liveActionInFlight += 1;
     updateLiveEditButton();
     try {
-        const swipeCount = Array.isArray(target.message?.swipes) ? target.message.swipes.length : 0;
-        const swipeLine = swipeCount > 1 && Number.isInteger(target.swipeId)
-            ? ` SillyTavern will preserve the selected swipe (${target.swipeId + 1}/${swipeCount}).`
-            : '';
-        let confirmed = false;
-        try {
-            confirmed = await confirmLiveMessageAction({
-                title: 'Live Fork',
-                lines: [
-                    'Fork this message into a new chat in both JanitorAI and SillyTavern?',
-                    `<strong>Message:</strong> ${getLiveMessagePreview(target)}`,
-                    `JanitorAI will create a forked chat from this message. SillyTavern will create and open a branch containing this message and all earlier messages.${swipeLine} This cannot be undone.`,
-                ],
-                okButton: 'Fork Both',
-            });
-        } catch (error) {
-            throw new Error(`Could not show the confirmation popup: ${formatError(error)}`);
-        }
-        if (!confirmed) {
-            setActionStatus('', 'Live Fork cancelled.');
-            return;
-        }
         const freshBlocked = getLiveMessageBlockedReason(targetId, 'Live Fork');
         if (freshBlocked) throw new Error(freshBlocked);
         const fresh = getLiveMessageSyncTarget(targetId);
@@ -5528,7 +6343,7 @@ async function handleLiveForkClick(event) {
             || fresh.hash !== target.hash
             || fresh.messageId !== target.messageId
             || fresh.swipeId !== target.swipeId) {
-            throw new Error('The SillyTavern chat changed while waiting for confirmation. Try Live Fork again.');
+            throw new Error('The SillyTavern chat changed before Live Fork could run. Try Live Fork again.');
         }
         setActionStatus('loading', 'Forking the synced message into a new JanitorAI chat and a SillyTavern branch...');
         const body = {
@@ -5847,10 +6662,13 @@ jQuery(async () => {
     bindSillyTavernSettingEvents();
     bindLiveEditEvents();
     bindEmptyReplyCleanupEvents();
+    bindPersonaSyncEvents();
+    reconcilePersonaSyncLinks();
     applyGenerationSettingsToSt();
     renderSettingsUI();
     updateButtonVisibility();
     syncToJaniTavern();
     loadAppSettings();
     refreshCharacterCacheFromJaniTavern();
+    schedulePersonaSync('startup', 700);
 });
