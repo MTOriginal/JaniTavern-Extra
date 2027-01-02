@@ -180,6 +180,7 @@ const state = {
     },
 };
 let personaSyncTimer = null;
+let personaChatChangeGuard = null;
 
 function getStoredSettings() {
     if (!extension_settings[extensionName] || typeof extension_settings[extensionName] !== 'object') {
@@ -2865,7 +2866,95 @@ async function syncCurrentStPersonaToJaniTavern({ reason = 'persona-change', cha
     return { stPersona, linkedJanitor, personaId: desiredPersonaId, chatId };
 }
 
+function clearPersonaChatChangeGuard(guard = null) {
+    const current = personaChatChangeGuard;
+    if (!current) return;
+    if (guard && current !== guard) return;
+    if (current.cleanupTimer) window.clearTimeout(current.cleanupTimer);
+    personaChatChangeGuard = null;
+}
+
+function armPersonaChatChangeGuard() {
+    const context = getCurrentStChatContext();
+    if (!context) {
+        clearPersonaChatChangeGuard();
+        return;
+    }
+    const storageKey = getStChatPersonaStorageKey(context);
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    const stored = readStoredChatPersona(storageKey);
+    const candidatePersonaId = stored.present ? stored.personaId : normalizePersonaSelectionId(record?.janitorPersonaId);
+    const desiredAvatar = candidatePersonaId ? getLinkedStAvatarForJanitorPersona(candidatePersonaId) : null;
+    if (!desiredAvatar || !getStPersonaMap().has(desiredAvatar)) {
+        clearPersonaChatChangeGuard();
+        return;
+    }
+    clearPersonaChatChangeGuard();
+    const now = Date.now();
+    personaChatChangeGuard = {
+        storageKey,
+        desiredAvatar,
+        startedAt: now,
+        guardUntil: now + 1600,
+        runId: 0,
+        cleanupTimer: null,
+    };
+}
+
+function getActivePersonaChatChangeGuard() {
+    const guard = personaChatChangeGuard;
+    if (!guard) return null;
+    const context = getCurrentStChatContext();
+    if (!context || getStChatPersonaStorageKey(context) !== guard.storageKey) return null;
+    if (Date.now() >= guard.guardUntil) {
+        clearPersonaChatChangeGuard(guard);
+        return null;
+    }
+    return guard;
+}
+
+function schedulePersonaChatChangeApply(delayMs = 220) {
+    if (personaSyncTimer) {
+        clearTimeout(personaSyncTimer);
+        personaSyncTimer = null;
+    }
+    const guard = personaChatChangeGuard;
+    if (guard) {
+        guard.runId += 1;
+        if (guard.cleanupTimer) {
+            window.clearTimeout(guard.cleanupTimer);
+            guard.cleanupTimer = null;
+        }
+    }
+    const runId = guard?.runId ?? 0;
+    personaSyncTimer = window.setTimeout(async () => {
+        personaSyncTimer = null;
+        try {
+            await applyPersonaForCurrentStChat({ reason: 'chat-change' });
+            renderPersonaPanel();
+        } catch (error) {
+            console.warn(`[${extensionName}] Could not sync the persona to JaniTavern:`, error);
+            state.personaSync.statusTone = 'warning';
+            state.personaSync.statusText = `Could not sync the persona to JaniTavern: ${formatError(error)}`;
+            renderPersonaPanel();
+        } finally {
+            if (guard && personaChatChangeGuard === guard && guard.runId === runId) {
+                guard.guardUntil = Math.max(guard.guardUntil, Date.now() + 250);
+                if (guard.cleanupTimer) window.clearTimeout(guard.cleanupTimer);
+                guard.cleanupTimer = window.setTimeout(() => {
+                    if (personaChatChangeGuard === guard) personaChatChangeGuard = null;
+                }, 300);
+            }
+        }
+    }, delayMs);
+}
+
 function schedulePersonaSync(reason = 'chat-change', delayMs = 180) {
+    if (reason === 'chat-change') {
+        armPersonaChatChangeGuard();
+        schedulePersonaChatChangeApply(delayMs);
+        return;
+    }
     if (personaSyncTimer) clearTimeout(personaSyncTimer);
     personaSyncTimer = window.setTimeout(async () => {
         personaSyncTimer = null;
@@ -2892,6 +2981,15 @@ function bindPersonaSyncEvents() {
     if (event_types.PERSONA_CHANGED) {
         eventSource.on(event_types.PERSONA_CHANGED, () => {
             if (state.personaSync.applying) return;
+            const guard = getActivePersonaChatChangeGuard();
+            if (guard) {
+                const currentAvatar = typeof user_avatar === 'string' ? user_avatar.trim() : '';
+                if (currentAvatar !== guard.desiredAvatar) {
+                    guard.guardUntil = Math.min(guard.startedAt + 2500, Math.max(guard.guardUntil, Date.now() + 500));
+                    schedulePersonaChatChangeApply(80);
+                }
+                return;
+            }
             schedulePersonaSync('persona-change');
         });
     }

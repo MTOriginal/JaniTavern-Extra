@@ -7,6 +7,17 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.117 - 2027-01-02
+--------------------
+Fixed
+- Restoring a chat's remembered persona no longer races with SillyTavern's
+  automatic default-persona selection when switching chats. While a linked
+  persona is being restored, the automatic persona event is ignored and the
+  linked SillyTavern persona is reapplied if SillyTavern changes it, so the
+  chat keeps and sends its own persona reliably.
+
+--------------------------------------------------------------------------------
+
 0.1.116 - 2027-01-02
 --------------------
 Added
