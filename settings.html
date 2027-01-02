@@ -14,6 +14,57 @@
         </div>
 
         <div class="jt-extra-settings-group">
+            <div class="jt-extra-settings-title">Automatic sync</div>
+            <label class="jt-extra-check" for="jt_extra_auto_character_sync">
+                <input type="checkbox" id="jt_extra_auto_character_sync">
+                <span>Auto Character Sync</span>
+            </label>
+            <div class="jt-extra-auto-grid">
+                <div class="jt-extra-field">
+                    <label for="jt_extra_auto_character_mode">Scan type</label>
+                    <select id="jt_extra_auto_character_mode" class="text_pole">
+                        <option value="full">Full scan</option>
+                        <option value="quick">Quick scan</option>
+                    </select>
+                </div>
+                <div class="jt-extra-field">
+                    <label for="jt_extra_auto_character_minutes">Every (minutes)</label>
+                    <input type="number" id="jt_extra_auto_character_minutes" class="text_pole" min="1" max="1440" step="1" inputmode="numeric">
+                </div>
+            </div>
+            <label class="jt-extra-check" for="jt_extra_auto_chat_sync">
+                <input type="checkbox" id="jt_extra_auto_chat_sync">
+                <span>Auto Chat Sync</span>
+            </label>
+            <div class="jt-extra-field">
+                <label for="jt_extra_auto_chat_minutes">Every (minutes)</label>
+                <input type="number" id="jt_extra_auto_chat_minutes" class="text_pole" min="1" max="1440" step="1" inputmode="numeric">
+            </div>
+            <label class="jt-extra-check" for="jt_extra_auto_messages_sync">
+                <input type="checkbox" id="jt_extra_auto_messages_sync">
+                <span>Auto Messages Sync</span>
+            </label>
+            <label class="jt-extra-check jt-extra-auto-subcheck" for="jt_extra_auto_messages_after_reply">
+                <input type="checkbox" id="jt_extra_auto_messages_after_reply">
+                <span>After every reply</span>
+            </label>
+            <div class="jt-extra-auto-inline">
+                <label class="jt-extra-check" for="jt_extra_auto_messages_interval">
+                    <input type="checkbox" id="jt_extra_auto_messages_interval">
+                    <span>Every</span>
+                </label>
+                <input type="number" id="jt_extra_auto_messages_minutes" class="text_pole jt-extra-minutes-input" min="1" max="1440" step="1" inputmode="numeric" aria-label="Auto messages sync interval in minutes">
+                <span>minutes</span>
+            </div>
+            <label class="jt-extra-check" for="jt_extra_auto_open_linked_chat">
+                <input type="checkbox" id="jt_extra_auto_open_linked_chat">
+                <span>Open the linked JanitorAI chat when switching SillyTavern chats</span>
+            </label>
+            <p id="jt_extra_auto_sync_status" class="jt-extra-sync-status" role="status" aria-live="polite"></p>
+            <small class="jt-extra-hint">Auto Character Sync runs the chosen Full or Quick scan on its interval. Auto Chat Sync matches every SillyTavern chat of the current character with its JanitorAI chats. Auto Messages Sync checks the current SillyTavern chat against its linked or open JanitorAI chat after every reply and/or on the interval. When you switch between SillyTavern chats of the same character, the linked JanitorAI chat opens in JaniTavern. Automatic sync uses the same JaniTavern connection and needs JaniTavern open and signed in to JanitorAI.</small>
+        </div>
+
+        <div class="jt-extra-settings-group">
             <div class="jt-extra-settings-title">JaniTavern settings</div>
             <label class="jt-extra-check" for="jt_extra_send_new_chat">
                 <input type="checkbox" id="jt_extra_send_new_chat" disabled>

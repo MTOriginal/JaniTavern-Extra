@@ -7,6 +7,38 @@ and Removed items where applicable.
 
 --------------------------------------------------------------------------------
 
+0.1.118 - 2027-01-02
+--------------------
+Added
+- Automatic sync group under Extensions -> JaniTavern Extra with Auto Character
+  Sync, Auto Chat Sync, Auto Messages Sync, interval and scan-type controls,
+  and auto switching of the linked JanitorAI chat when changing SillyTavern
+  chats of the current character. All automatic features are on by default.
+- Auto Character Sync runs a Full or Quick scan matching the chosen scan type
+  every 30 minutes by default. Manual Full scan and Quick scan buttons also
+  update the chosen automatic scan type, and automatic scans run without
+  opening Chat Management or showing completion toasts.
+- Auto Chat Sync matches every SillyTavern chat of the current character with
+  its JanitorAI chats every 15 minutes by default.
+- Auto Messages Sync checks the current SillyTavern chat against its linked or
+  open JanitorAI chat after every reply and/or every 5 minutes by default.
+  When the chat has a stored JanitorAI chat link, automatic checks read that
+  linked chat even if the JanitorAI window is showing another one.
+- Auto chat switching opens the selected SillyTavern chat's linked JanitorAI
+  chat in the JaniTavern window when switching between chats of the same
+  character, using POST /jani/open-chat with the linked character and chat IDs.
+- Automatic sync intervals are configurable from 1 to 1440 whole minutes.
+
+Changed
+- Automatic background sync skips a run when the same sync or another
+  conflicting action is already running, never overlaps manual syncs, and
+  reports failures in the automatic sync status line instead of interrupting
+  SillyTavern.
+- The Automatic sync status line summarizes the active schedule and the latest
+  automatic result.
+
+--------------------------------------------------------------------------------
+
 0.1.117 - 2027-01-02
 --------------------
 Fixed

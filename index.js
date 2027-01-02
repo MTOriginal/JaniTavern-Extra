@@ -57,6 +57,13 @@ const SYNC_MARKER_UNSYNCED_TITLE = 'Not synced with JaniTavern / JanitorAI';
 const CHAT_SYNC_MARKER_SYNCED_TITLE = 'Message synced with JanitorAI';
 const CHAT_SYNC_MARKER_FAILED_TITLE = 'Message sync failed';
 const CHAT_SYNC_REQUEST_TIMEOUT_MS = 45000;
+const AUTO_SYNC_MIN_MINUTES = 1;
+const AUTO_SYNC_MAX_MINUTES = 1440;
+const AUTO_CHARACTER_SYNC_DEFAULT_MINUTES = 30;
+const AUTO_CHAT_SYNC_DEFAULT_MINUTES = 15;
+const AUTO_MESSAGES_SYNC_DEFAULT_MINUTES = 5;
+const AUTO_REPLY_SYNC_DELAY_MS = 900;
+const AUTO_CHAT_SWITCH_DELAY_MS = 180;
 const DEFINITION_HIDDEN_NOTE = 'JanitorAI hides this character\'s definition, so it cannot be extracted. After import, the prompt fields are empty and there is no initial message; fill the empty fields and add an initial message yourself.';
 const CHARACTER_FILTER_GROUPS = [
     {
@@ -178,6 +185,15 @@ const state = {
         details: '',
         lastAutoSync: null,
     },
+    autoSync: {
+        timers: { character: null, chat: null, messages: null, reply: null },
+        lastChatIdentity: null,
+        pendingChatSwitch: null,
+        chatSwitchTimer: null,
+        switchingChat: false,
+        suppressSwitchUntil: 0,
+        lastStatus: null,
+    },
 };
 let personaSyncTimer = null;
 let personaChatChangeGuard = null;
@@ -201,6 +217,28 @@ function clampTemperature(value, fallback = 1) {
 
 function clampMaxTokens(value, fallback = 2048) {
     return Math.round(clampNumber(value, MAX_TOKENS_MIN, MAX_TOKENS_MAX, fallback));
+}
+
+function clampAutoSyncMinutes(value, fallback) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.round(clampNumber(parsed, AUTO_SYNC_MIN_MINUTES, AUTO_SYNC_MAX_MINUTES, fallback));
+}
+
+function normalizeAutoSyncSettings(raw) {
+    const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    return {
+        characterSync: source.characterSync !== false,
+        characterScanMode: source.characterScanMode === 'quick' ? 'quick' : 'full',
+        characterMinutes: clampAutoSyncMinutes(source.characterMinutes, AUTO_CHARACTER_SYNC_DEFAULT_MINUTES),
+        chatSync: source.chatSync !== false,
+        chatMinutes: clampAutoSyncMinutes(source.chatMinutes, AUTO_CHAT_SYNC_DEFAULT_MINUTES),
+        messagesSync: source.messagesSync !== false,
+        messagesAfterReply: source.messagesAfterReply !== false,
+        messagesInterval: source.messagesInterval !== false,
+        messagesMinutes: clampAutoSyncMinutes(source.messagesMinutes, AUTO_MESSAGES_SYNC_DEFAULT_MINUTES),
+        openLinkedChat: source.openLinkedChat !== false,
+    };
 }
 
 function formatTemperature(value) {
@@ -231,6 +269,7 @@ function loadSettings() {
             : clampMaxTokens(stored.maxTokens, fallbackMaxTokens),
         syncedCharacters: Array.isArray(stored.syncedCharacters) ? stored.syncedCharacters : [],
         syncedCacheUpdatedAt: typeof stored.syncedCacheUpdatedAt === 'string' ? stored.syncedCacheUpdatedAt : null,
+        autoSync: normalizeAutoSyncSettings(stored.autoSync),
         chatSync,
         personaSync,
     };
@@ -345,6 +384,99 @@ function setBusy(busy) {
     if (busy) setMenuOpen(false);
 }
 
+function getAutoSyncSettings() {
+    const stored = getStoredSettings();
+    if (!stored.autoSync || typeof stored.autoSync !== 'object' || Array.isArray(stored.autoSync)) {
+        stored.autoSync = normalizeAutoSyncSettings(stored.autoSync);
+    }
+    return stored.autoSync;
+}
+
+function describeAutoSyncSchedule(auto) {
+    const parts = [];
+    if (auto.characterSync) {
+        const mode = auto.characterScanMode === 'quick' ? 'Quick scan' : 'Full scan';
+        parts.push(`character ${mode.toLowerCase()} every ${auto.characterMinutes} min`);
+    }
+    if (auto.chatSync) parts.push(`chat sync every ${auto.chatMinutes} min`);
+    if (auto.messagesSync) {
+        const messageParts = [];
+        if (auto.messagesAfterReply) messageParts.push('after every reply');
+        if (auto.messagesInterval) messageParts.push(`every ${auto.messagesMinutes} min`);
+        if (messageParts.length > 0) parts.push(`message sync ${messageParts.join(' and ')}`);
+    }
+    if (auto.openLinkedChat) parts.push('linked JanitorAI chat opens when switching SillyTavern chats');
+    if (parts.length === 0) return 'Automatic sync is off.';
+    return `Automatic sync: ${parts.join('; ')}.`;
+}
+
+function renderAutoSyncStatus() {
+    const status = document.getElementById('jt_extra_auto_sync_status');
+    if (!status) return;
+    const auto = getAutoSyncSettings();
+    const last = state.autoSync.lastStatus;
+    status.textContent = last?.text
+        ? `${describeAutoSyncSchedule(auto)} ${last.text}`
+        : describeAutoSyncSchedule(auto);
+    status.dataset.state = last?.tone || '';
+}
+
+function updateAutoSyncControls() {
+    const auto = getAutoSyncSettings();
+    const characterSync = document.getElementById('jt_extra_auto_character_sync');
+    const characterMode = document.getElementById('jt_extra_auto_character_mode');
+    const characterMinutes = document.getElementById('jt_extra_auto_character_minutes');
+    const chatSync = document.getElementById('jt_extra_auto_chat_sync');
+    const chatMinutes = document.getElementById('jt_extra_auto_chat_minutes');
+    const messagesSync = document.getElementById('jt_extra_auto_messages_sync');
+    const messagesAfterReply = document.getElementById('jt_extra_auto_messages_after_reply');
+    const messagesInterval = document.getElementById('jt_extra_auto_messages_interval');
+    const messagesMinutes = document.getElementById('jt_extra_auto_messages_minutes');
+    const openLinkedChat = document.getElementById('jt_extra_auto_open_linked_chat');
+
+    if (characterSync) characterSync.checked = auto.characterSync;
+    if (characterMode) {
+        characterMode.disabled = !auto.characterSync;
+        characterMode.value = auto.characterScanMode;
+    }
+    if (characterMinutes) {
+        characterMinutes.disabled = !auto.characterSync;
+        characterMinutes.value = String(auto.characterMinutes);
+    }
+    if (chatSync) chatSync.checked = auto.chatSync;
+    if (chatMinutes) {
+        chatMinutes.disabled = !auto.chatSync;
+        chatMinutes.value = String(auto.chatMinutes);
+    }
+    if (messagesSync) messagesSync.checked = auto.messagesSync;
+    if (messagesAfterReply) {
+        messagesAfterReply.disabled = !auto.messagesSync;
+        messagesAfterReply.checked = auto.messagesAfterReply;
+    }
+    if (messagesInterval) {
+        messagesInterval.disabled = !auto.messagesSync;
+        messagesInterval.checked = auto.messagesInterval;
+    }
+    if (messagesMinutes) {
+        messagesMinutes.disabled = !auto.messagesSync || !auto.messagesInterval;
+        messagesMinutes.value = String(auto.messagesMinutes);
+    }
+    if (openLinkedChat) openLinkedChat.checked = auto.openLinkedChat;
+}
+
+function saveAutoSyncSettings() {
+    saveSettingsDebounced();
+    configureAutoSyncTimers();
+    renderAutoSyncStatus();
+}
+
+function setAutoSyncStatus(tone, text) {
+    state.autoSync.lastStatus = text || tone
+        ? { tone: tone || '', text: text || '', at: new Date().toISOString() }
+        : null;
+    renderAutoSyncStatus();
+}
+
 function renderSettingsUI() {
     const settings = getStoredSettings();
     const openNewChatToggle = document.getElementById('jt_extra_show_open_new_chat');
@@ -376,6 +508,55 @@ function renderSettingsUI() {
     if (maxTokensInput && document.activeElement !== maxTokensInput) {
         maxTokensInput.value = String(settings.maxTokens);
     }
+    updateAutoSyncControls();
+    renderAutoSyncStatus();
+}
+
+function bindAutoSyncSettingsEvents() {
+    const bindToggle = (id, key) => {
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.addEventListener('change', () => {
+            const auto = getAutoSyncSettings();
+            auto[key] = Boolean(input.checked);
+            saveAutoSyncSettings();
+            updateAutoSyncControls();
+        });
+    };
+    const bindMinutes = (id, key) => {
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.addEventListener('change', () => {
+            const auto = getAutoSyncSettings();
+            const raw = String(input.value ?? '').trim();
+            const parsed = Number(raw);
+            if (!raw || !Number.isInteger(parsed) || parsed < AUTO_SYNC_MIN_MINUTES || parsed > AUTO_SYNC_MAX_MINUTES) {
+                input.value = String(auto[key]);
+                notify('error', `Automatic sync intervals must be whole minutes from ${AUTO_SYNC_MIN_MINUTES} to ${AUTO_SYNC_MAX_MINUTES}.`);
+                return;
+            }
+            auto[key] = parsed;
+            saveAutoSyncSettings();
+            updateAutoSyncControls();
+        });
+    };
+
+    bindToggle('jt_extra_auto_character_sync', 'characterSync');
+    const modeInput = document.getElementById('jt_extra_auto_character_mode');
+    modeInput?.addEventListener('change', () => {
+        const auto = getAutoSyncSettings();
+        auto.characterScanMode = modeInput.value === 'quick' ? 'quick' : 'full';
+        saveAutoSyncSettings();
+        updateAutoSyncControls();
+    });
+    bindMinutes('jt_extra_auto_character_minutes', 'characterMinutes');
+    bindToggle('jt_extra_auto_chat_sync', 'chatSync');
+    bindMinutes('jt_extra_auto_chat_minutes', 'chatMinutes');
+    bindToggle('jt_extra_auto_messages_sync', 'messagesSync');
+    bindToggle('jt_extra_auto_messages_after_reply', 'messagesAfterReply');
+    bindToggle('jt_extra_auto_messages_interval', 'messagesInterval');
+    bindMinutes('jt_extra_auto_messages_minutes', 'messagesMinutes');
+    bindToggle('jt_extra_auto_open_linked_chat', 'openLinkedChat');
 }
 
 function applyGenerationSettingsToSt() {
@@ -859,6 +1040,8 @@ function bindSettingsEvents() {
             syncNow.removeAttribute('aria-busy');
         }
     });
+
+    bindAutoSyncSettingsEvents();
 }
 
 async function ensureSettingsPanel() {
@@ -1480,10 +1663,18 @@ function applyCharacterScanSnapshot(snapshot) {
     }
 }
 
-async function handleSyncCharactersClick(mode = 'full') {
+async function handleSyncCharactersClick(mode = 'full', { auto = false } = {}) {
     const current = state.characterScan;
-    if (current.status === 'scanning' || current.importing) return;
+    if (current.status === 'scanning' || current.importing) return { skipped: true };
     const scanMode = mode === 'quick' ? 'quick' : 'full';
+    if (!auto) {
+        const autoSync = getAutoSyncSettings();
+        if (autoSync.characterScanMode !== scanMode) {
+            autoSync.characterScanMode = scanMode;
+            saveSettingsDebounced();
+            renderSettingsUI();
+        }
+    }
     const token = resetCharacterScanState(
         'scanning',
         `Contacting JaniTavern for a ${scanMode === 'quick' ? 'quick' : 'full'} scan...`,
@@ -1492,7 +1683,7 @@ async function handleSyncCharactersClick(mode = 'full') {
     renderCharacterManager();
     try {
         const started = await requestCharacterScanStart(scanMode);
-        if (token !== state.characterScan.pollToken) return;
+        if (token !== state.characterScan.pollToken) return { skipped: true };
         if (!started.jobId) {
             throw new Error('JaniTavern did not return a character scan id.');
         }
@@ -1500,26 +1691,35 @@ async function handleSyncCharactersClick(mode = 'full') {
         applyCharacterScanSnapshot(started);
         renderCharacterManager();
         if (state.characterScan.status === 'done') {
-            await finalizeCharacterScan();
-            return;
+            await finalizeCharacterScan({ silent: auto });
+            if (state.characterScan.status === 'done' && state.characterScan.result) {
+                return { ok: true, result: state.characterScan.result };
+            }
+            return { ok: false, error: state.characterScan.error || 'Character scan failed.' };
         }
         if (state.characterScan.status === 'error') {
-            notify('error', `Character scan failed: ${state.characterScan.error}`);
-            return;
+            if (!auto) notify('error', `Character scan failed: ${state.characterScan.error}`);
+            return { ok: false, error: state.characterScan.error || 'Character scan failed.' };
         }
-        await pollCharacterScan(token, started.jobId);
+        await pollCharacterScan(token, started.jobId, { silent: auto });
+        if (token !== state.characterScan.pollToken) return { skipped: true };
+        if (state.characterScan.status === 'done') {
+            return { ok: true, result: state.characterScan.result };
+        }
+        return { ok: false, error: state.characterScan.error || 'Character scan failed.' };
     } catch (error) {
-        if (token !== state.characterScan.pollToken) return;
+        if (token !== state.characterScan.pollToken) return { skipped: true };
         state.characterScan.status = 'error';
         state.characterScan.error = formatError(error);
         state.characterScan.progress = null;
         renderCharacterManager();
-        notify('error', `Character scan failed: ${state.characterScan.error}`);
+        if (!auto) notify('error', `Character scan failed: ${state.characterScan.error}`);
+        return { ok: false, error: state.characterScan.error };
     }
 }
 
-function notifyScanComplete(result) {
-    if (!result) return;
+function notifyScanComplete(result, silent = false) {
+    if (!result || silent) return;
     const modeLabel = result.mode === 'quick' ? 'Quick scan' : 'Full scan';
     const parts = [
         `found ${Number(result.found) || 0}`,
@@ -1531,15 +1731,15 @@ function notifyScanComplete(result) {
     notify(Number(result.failed) > 0 ? 'warning' : 'success', `${modeLabel} complete: ${parts.join(', ')}.`);
 }
 
-async function finalizeCharacterScan() {
+async function finalizeCharacterScan({ silent = false } = {}) {
     const result = state.characterScan.result;
     if (!result) return;
     await refreshCharacterCacheFromJaniTavern({ fallbackResult: result });
     if (state.chatManagerOpen) renderCharacterManager();
-    notifyScanComplete(result);
+    notifyScanComplete(result, silent);
 }
 
-async function pollCharacterScan(token, jobId) {
+async function pollCharacterScan(token, jobId, { silent = false } = {}) {
     const startedAt = Date.now();
     while (true) {
         if (token !== state.characterScan.pollToken) return;
@@ -1553,7 +1753,7 @@ async function pollCharacterScan(token, jobId) {
         applyCharacterScanSnapshot(snapshot);
         renderCharacterManager();
         if (snapshot.status === 'done') {
-            await finalizeCharacterScan();
+            await finalizeCharacterScan({ silent });
             return;
         }
         if (snapshot.status === 'error') {
@@ -2258,6 +2458,20 @@ function findJanitorCharacterForContext(context) {
     return entries[0];
 }
 
+function findKnownJanitorCharacterIdForContext(context) {
+    if (!context) return '';
+    const linked = findJanitorCharacterForContext(context);
+    if (linked?.id) return String(linked.id);
+    const records = state.chatSync.records?.[context.characterKey];
+    if (records && typeof records === 'object') {
+        for (const record of Object.values(records)) {
+            const id = record?.janitorCharacterId;
+            if (id !== undefined && id !== null && String(id).trim()) return String(id).trim();
+        }
+    }
+    return '';
+}
+
 function describeChatSyncTargetMismatch(context, transcript) {
     const resolved = findJanitorCharacterForContext(context);
     const resolvedId = resolved?.id ? String(resolved.id) : '';
@@ -2430,33 +2644,37 @@ function describeChatSyncRecord(record) {
     return parts.join(' · ');
 }
 
-async function handleSyncMessagesClick() {
-    if (state.chatSync.busy) return;
+async function handleSyncMessagesClick(options = {}) {
+    const auto = options?.auto === true;
+    if (state.chatSync.busy) return { skipped: true };
     const context = getCurrentStChatContext();
     if (!context) {
         state.chatSync.statusTone = 'error';
         state.chatSync.statusText = 'Open a single SillyTavern character chat before syncing messages.';
         state.chatSync.details = '';
         renderChatSyncPanel();
-        return;
+        return { ok: false, error: state.chatSync.statusText };
     }
     if (!Array.isArray(chat) || chat.length === 0) {
         state.chatSync.statusTone = 'error';
         state.chatSync.statusText = 'The current SillyTavern chat has no messages to sync.';
         state.chatSync.details = '';
         renderChatSyncPanel();
-        return;
+        return { ok: false, error: state.chatSync.statusText };
     }
+
+    const existingRecord = getChatSyncRecord(context.characterKey, context.fileKey);
+    const linkedChatId = auto && existingRecord?.janitorChatId ? String(existingRecord.janitorChatId) : null;
 
     state.chatSync.busy = true;
     state.chatSync.mode = 'messages';
     state.chatSync.statusTone = 'loading';
-    state.chatSync.statusText = 'Reading the open JanitorAI chat...';
+    state.chatSync.statusText = linkedChatId ? 'Reading the linked JanitorAI chat...' : 'Reading the open JanitorAI chat...';
     state.chatSync.details = context.name || '';
     renderChatSyncPanel();
 
     try {
-        const transcript = await requestJanitorChatTranscript();
+        const transcript = await requestJanitorChatTranscript(linkedChatId);
         if (!Array.isArray(transcript.messages)) {
             throw new Error('JanitorAI did not return the chat transcript.');
         }
@@ -2483,10 +2701,12 @@ async function handleSyncMessagesClick() {
         state.chatSync.statusTone = stats.failed > 0 ? 'warning' : 'ok';
         state.chatSync.statusText = `Synced the current chat: ${stats.synced} of ${stats.total} message${stats.total === 1 ? '' : 's'} matched${failedText}.`;
         state.chatSync.details = `${transcript.characterName || context.name} · JanitorAI chat ${transcript.chatId || 'unknown'}${stats.failed > 0 ? ` · Failed message${stats.failed === 1 ? '' : 's'}: ${stats.failedIndices.map((id) => `#${id + 1}`).join(', ')}` : ''}`;
+        return { ok: true, stats, transcript };
     } catch (error) {
         state.chatSync.statusTone = 'error';
         state.chatSync.statusText = `Sync Messages failed: ${formatError(error)}`;
         state.chatSync.details = '';
+        return { ok: false, error: formatError(error) };
     } finally {
         state.chatSync.busy = false;
         state.chatSync.mode = null;
@@ -2494,15 +2714,15 @@ async function handleSyncMessagesClick() {
     }
 }
 
-async function handleSyncChatsClick() {
-    if (state.chatSync.busy) return;
+async function handleSyncChatsClick(options = {}) {
+    if (state.chatSync.busy) return { skipped: true };
     const context = getCurrentStChatContext();
     if (!context) {
         state.chatSync.statusTone = 'error';
         state.chatSync.statusText = 'Open a single SillyTavern character chat before syncing chats.';
         state.chatSync.details = '';
         renderChatSyncPanel();
-        return;
+        return { ok: false, error: state.chatSync.statusText };
     }
 
     state.chatSync.busy = true;
@@ -2514,7 +2734,7 @@ async function handleSyncChatsClick() {
 
     try {
         let janitorCharacter = findJanitorCharacterForContext(context);
-        let janitorCharacterId = janitorCharacter?.id ? String(janitorCharacter.id) : '';
+        let janitorCharacterId = janitorCharacter?.id ? String(janitorCharacter.id) : findKnownJanitorCharacterIdForContext(context);
         if (!janitorCharacterId) {
             const targetTranscript = await requestJanitorChatTranscript();
             if (!describeChatSyncTargetMismatch(context, targetTranscript) && targetTranscript.characterId) {
@@ -2527,6 +2747,7 @@ async function handleSyncChatsClick() {
                 `Could not find the JanitorAI character for ${context.name}. Run a Full scan in Character Management or open this character's JanitorAI chat first.`,
             );
         }
+        if (!janitorCharacter) janitorCharacter = { id: janitorCharacterId, name: context.name };
 
         state.chatSync.statusText = `Listing JanitorAI chats for ${context.name}...`;
         renderChatSyncPanel();
@@ -2648,10 +2869,12 @@ async function handleSyncChatsClick() {
         if (failedTranscripts.length > 0) detailParts.push(`${failedTranscripts.length} could not be read`);
         if (failedFiles.length > 0) detailParts.push(`${failedFiles.length} SillyTavern chat${failedFiles.length === 1 ? '' : 's'} could not be read`);
         state.chatSync.details = detailParts.join(' · ');
+        return { ok: true, matchedChats, totalSynced, totalFailed, totalMessages };
     } catch (error) {
         state.chatSync.statusTone = 'error';
         state.chatSync.statusText = `Sync Chats failed: ${formatError(error)}`;
         state.chatSync.details = '';
+        return { ok: false, error: formatError(error) };
     } finally {
         state.chatSync.busy = false;
         state.chatSync.mode = null;
@@ -5061,6 +5284,7 @@ async function runOpenNewChat() {
             throw new Error('The SillyTavern character changed while JaniTavern was opening the chat.');
         }
 
+        suppressAutoChatSwitch();
         await doNewChat();
         if (String(this_chid) !== String(chid) || characters[chid] !== character) {
             throw new Error('The SillyTavern character changed while opening the new chat.');
@@ -5191,6 +5415,7 @@ async function runImportCurrentChat() {
         }
 
         const importedFile = String(payload.fileNames[0]).replace(/\.jsonl$/i, '');
+        suppressAutoChatSwitch();
         await openCharacterChat(importedFile);
         if (characters[chid]?.chat !== importedFile) {
             throw new Error('SillyTavern did not open the imported chat.');
@@ -6742,6 +6967,250 @@ function bindSillyTavernSettingEvents() {
     eventSource.on(event_types.OAI_PRESET_CHANGED_AFTER, () => window.setTimeout(syncFromSt, 0));
 }
 
+function clearAutoSyncTimer(kind) {
+    const timer = state.autoSync.timers[kind];
+    if (timer === null || timer === undefined) return;
+    window.clearTimeout(timer);
+    state.autoSync.timers[kind] = null;
+}
+
+function clearAutoReplyMessageSyncTimer() {
+    clearAutoSyncTimer('reply');
+}
+
+function scheduleAutoSync(kind) {
+    clearAutoSyncTimer(kind);
+    const auto = getAutoSyncSettings();
+    let enabled = false;
+    let minutes = 1;
+    let task = null;
+    if (kind === 'character') {
+        enabled = auto.characterSync;
+        minutes = auto.characterMinutes;
+        task = runAutoCharacterSync;
+    } else if (kind === 'chat') {
+        enabled = auto.chatSync;
+        minutes = auto.chatMinutes;
+        task = runAutoChatSync;
+    } else if (kind === 'messages') {
+        enabled = auto.messagesSync && auto.messagesInterval;
+        minutes = auto.messagesMinutes;
+        task = () => runAutoMessageSync('interval');
+    } else {
+        return;
+    }
+    if (!enabled || typeof task !== 'function') return;
+    const delayMs = clampAutoSyncMinutes(minutes, 1) * 60000;
+    state.autoSync.timers[kind] = window.setTimeout(async () => {
+        state.autoSync.timers[kind] = null;
+        try {
+            await task();
+        } catch (error) {
+            console.warn(`[${extensionName}] Automatic ${kind} sync failed:`, error);
+        } finally {
+            scheduleAutoSync(kind);
+        }
+    }, delayMs);
+}
+
+function configureAutoSyncTimers() {
+    scheduleAutoSync('character');
+    scheduleAutoSync('chat');
+    scheduleAutoSync('messages');
+    const auto = getAutoSyncSettings();
+    if (!auto.messagesSync || !auto.messagesAfterReply) clearAutoReplyMessageSyncTimer();
+}
+
+async function runAutoCharacterSync() {
+    const auto = getAutoSyncSettings();
+    if (!auto.characterSync) return;
+    if (state.characterScan.status === 'scanning' || state.characterScan.importing) return;
+    const mode = auto.characterScanMode === 'quick' ? 'quick' : 'full';
+    setAutoSyncStatus('loading', `Auto Character Sync started (${mode === 'quick' ? 'Quick' : 'Full'} scan).`);
+    const result = await handleSyncCharactersClick(mode, { auto: true });
+    if (result?.skipped) {
+        setAutoSyncStatus('', 'Auto Character Sync skipped because another scan is running.');
+        return;
+    }
+    if (result?.ok) {
+        const data = result.result || {};
+        const failed = Number(data.failed) || 0;
+        const skipped = Number(data.skipped) || 0;
+        const parts = [
+            `found ${Number(data.found) || 0}`,
+            `read ${Number(data.read) || 0}`,
+            `could not read ${failed}`,
+        ];
+        if (skipped > 0) parts.push(`skipped ${skipped}`);
+        setAutoSyncStatus(failed > 0 ? 'warning' : 'ok', `Auto Character Sync finished: ${parts.join(', ')}.`);
+        return;
+    }
+    if (result?.error) {
+        setAutoSyncStatus('error', `Auto Character Sync failed: ${result.error}`);
+    }
+}
+
+async function runAutoChatSync() {
+    const auto = getAutoSyncSettings();
+    if (!auto.chatSync) return;
+    if (state.chatSync.busy) return;
+    if (selected_group || state.busy || isGenerating() || state.liveActionInFlight > 0) return;
+    const context = getCurrentStChatContext();
+    if (!context) return;
+    if (!findKnownJanitorCharacterIdForContext(context)) return;
+    setAutoSyncStatus('loading', 'Auto Chat Sync started.');
+    const result = await handleSyncChatsClick({ auto: true });
+    if (result?.skipped) return;
+    if (result?.ok) {
+        const tone = state.chatSync.statusTone === 'error' ? 'error' : (state.chatSync.statusTone || 'ok');
+        setAutoSyncStatus(tone, `Auto Chat Sync: ${state.chatSync.statusText}`);
+        return;
+    }
+    if (result?.error) {
+        setAutoSyncStatus('error', `Auto Chat Sync failed: ${result.error}`);
+    }
+}
+
+async function runAutoMessageSync(reason = 'interval') {
+    const auto = getAutoSyncSettings();
+    if (!auto.messagesSync) return;
+    if (reason === 'interval' && !auto.messagesInterval) return;
+    if (reason === 'reply' && !auto.messagesAfterReply) return;
+    if (state.chatSync.busy) return;
+    if (selected_group || state.busy || isGenerating() || state.liveActionInFlight > 0) return;
+    const context = getCurrentStChatContext();
+    if (!context || !Array.isArray(chat) || chat.length === 0) return;
+    if (reason === 'reply') {
+        const lastMessage = chat[chat.length - 1];
+        if (getStMessageRole(lastMessage) !== 'assistant') return;
+        if (isBlankReplyText(getStMessageText(lastMessage))) return;
+    }
+    const label = reason === 'reply' ? 'after reply' : reason === 'interval' ? 'interval' : 'auto';
+    const result = await handleSyncMessagesClick({ auto: true });
+    if (result?.skipped) return;
+    if (result?.ok) {
+        const stats = result.stats || {};
+        const total = Number(stats.total) || 0;
+        const synced = Number(stats.synced) || 0;
+        const failed = Number(stats.failed) || 0;
+        const failedText = failed > 0 ? `, ${failed} failed` : '';
+        setAutoSyncStatus(
+            failed > 0 ? 'warning' : 'ok',
+            `Auto Messages Sync (${label}): ${synced} of ${total} message${total === 1 ? '' : 's'} matched${failedText}.`,
+        );
+        return;
+    }
+    if (result?.error) {
+        setAutoSyncStatus('error', `Auto Messages Sync failed: ${result.error}`);
+    }
+}
+
+function scheduleAutoReplyMessageSync() {
+    const auto = getAutoSyncSettings();
+    if (!auto.messagesSync || !auto.messagesAfterReply) return;
+    clearAutoReplyMessageSyncTimer();
+    const context = getCurrentStChatContext();
+    if (!context) return;
+    const identity = `${context.characterKey}::${context.fileKey}`;
+    state.autoSync.timers.reply = window.setTimeout(async () => {
+        state.autoSync.timers.reply = null;
+        const current = getAutoSyncSettings();
+        if (!current.messagesSync || !current.messagesAfterReply) return;
+        const latest = getCurrentStChatContext();
+        if (!latest || `${latest.characterKey}::${latest.fileKey}` !== identity) return;
+        try {
+            await runAutoMessageSync('reply');
+        } catch (error) {
+            console.warn(`[${extensionName}] Automatic reply message sync failed:`, error);
+        }
+    }, AUTO_REPLY_SYNC_DELAY_MS);
+}
+
+function getStChatIdentity(context = getCurrentStChatContext()) {
+    if (!context) return null;
+    return { characterKey: context.characterKey, fileKey: context.fileKey };
+}
+
+function suppressAutoChatSwitch(durationMs = 1600) {
+    state.autoSync.suppressSwitchUntil = Date.now() + durationMs;
+}
+
+function handleStChatChangedForAutoSync() {
+    clearAutoReplyMessageSyncTimer();
+    const identity = getStChatIdentity();
+    const previous = state.autoSync.lastChatIdentity;
+    state.autoSync.lastChatIdentity = identity;
+    if (Date.now() < state.autoSync.suppressSwitchUntil) return;
+    if (!identity || !previous) return;
+    if (previous.characterKey !== identity.characterKey) return;
+    if (previous.fileKey === identity.fileKey) return;
+    if (!getAutoSyncSettings().openLinkedChat) return;
+    state.autoSync.pendingChatSwitch = identity;
+    if (state.autoSync.chatSwitchTimer !== null) {
+        window.clearTimeout(state.autoSync.chatSwitchTimer);
+    }
+    state.autoSync.chatSwitchTimer = window.setTimeout(() => {
+        state.autoSync.chatSwitchTimer = null;
+        processPendingAutoChatSwitch().catch((error) => {
+            console.warn(`[${extensionName}] Automatic chat switch failed:`, error);
+        });
+    }, AUTO_CHAT_SWITCH_DELAY_MS);
+}
+
+async function processPendingAutoChatSwitch() {
+    if (state.autoSync.switchingChat) return;
+    state.autoSync.switchingChat = true;
+    try {
+        while (state.autoSync.pendingChatSwitch) {
+            const target = state.autoSync.pendingChatSwitch;
+            state.autoSync.pendingChatSwitch = null;
+            if (!getAutoSyncSettings().openLinkedChat) continue;
+            const context = getCurrentStChatContext();
+            if (!context || context.characterKey !== target.characterKey || context.fileKey !== target.fileKey) continue;
+            await performAutoChatSwitch(context);
+        }
+    } finally {
+        state.autoSync.switchingChat = false;
+    }
+}
+
+async function performAutoChatSwitch(context) {
+    if (!context) return;
+    if (selected_group || state.busy || isGenerating() || state.liveActionInFlight > 0) return;
+    const record = getChatSyncRecord(context.characterKey, context.fileKey);
+    const chatId = record?.janitorChatId ? String(record.janitorChatId) : '';
+    if (!chatId) return;
+    const characterId = record?.janitorCharacterId
+        ? String(record.janitorCharacterId)
+        : findKnownJanitorCharacterIdForContext(context);
+    if (!characterId) return;
+    try {
+        const result = await requestMessageAction('/jani/open-chat', {
+            characterId,
+            characterName: record?.janitorCharacterName || context.name || '',
+            chatId,
+        }, 'Auto switch chat', 60000);
+        const opened = result?.chatId ? String(result.chatId) : chatId;
+        setAutoSyncStatus('ok', `Opened linked JanitorAI chat ${opened} for ${context.name || 'the selected character'}.`);
+    } catch (error) {
+        setAutoSyncStatus('error', `Could not open linked JanitorAI chat ${chatId}: ${formatError(error)}`);
+        console.warn(`[${extensionName}] Could not auto-switch the JanitorAI chat:`, error);
+    }
+}
+
+function bindAutoSyncEvents() {
+    state.autoSync.lastChatIdentity = getStChatIdentity();
+    if (event_types.CHAT_CHANGED) {
+        eventSource.on(event_types.CHAT_CHANGED, () => handleStChatChangedForAutoSync());
+    }
+    if (event_types.CHARACTER_MESSAGE_RENDERED) {
+        eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, (_messageId, type) => {
+            if (type === 'first_message' || type === 'impersonate') return;
+            scheduleAutoReplyMessageSync();
+        });
+    }
+}
+
 jQuery(async () => {
     loadSettings();
     const storedSettings = getStoredSettings();
@@ -6761,9 +7230,11 @@ jQuery(async () => {
     bindLiveEditEvents();
     bindEmptyReplyCleanupEvents();
     bindPersonaSyncEvents();
+    bindAutoSyncEvents();
     reconcilePersonaSyncLinks();
     applyGenerationSettingsToSt();
     renderSettingsUI();
+    configureAutoSyncTimers();
     updateButtonVisibility();
     syncToJaniTavern();
     loadAppSettings();
